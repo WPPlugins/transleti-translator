@@ -1,0 +1,144 @@
+/* Transleti Translator — Language Switcher */
+
+/* Shortcode switcher */
+.transleti-switcher {
+    display: inline-block;
+    position: relative;
+    font-size: 14px;
+}
+.transleti-switcher-current {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.transleti-switcher-list {
+    list-style: none;
+    margin: 0;
+    padding: 5px 0;
+}
+.transleti-lang-item a {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    text-decoration: none;
+    color: inherit;
+    white-space: nowrap;
+}
+.transleti-lang-item a:hover {
+    background: #f0f0f0;
+}
+.transleti-lang-item.transleti-active a {
+    font-weight: 600;
+}
+
+/* Flag emoji */
+.transleti-flag-emoji {
+    font-size: 18px;
+    line-height: 1;
+    vertical-align: middle;
+}
+
+/* Floating switcher */
+.transleti-floater {
+    position: fixed;
+    z-index: 999999;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+}
+.transleti-floater-bottom-right {
+    bottom: 20px;
+    right: 20px;
+}
+.transleti-floater-bottom-left {
+    bottom: 20px;
+    left: 20px;
+}
+.transleti-floater-top-right {
+    top: 20px;
+    right: 20px;
+}
+.transleti-floater-top-left {
+    top: 20px;
+    left: 20px;
+}
+
+.transleti-floater-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border: none;
+    border-radius: 30px;
+    cursor: pointer;
+    font-size: 14px;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.15);
+    transition: box-shadow 0.2s;
+}
+.transleti-floater-toggle:hover {
+    box-shadow: 0 4px 15px rgba(0,0,0,0.25);
+}
+.transleti-floater-arrow {
+    font-size: 10px;
+    margin-left: 2px;
+}
+
+/* Color schemes */
+.transleti-color-dark .transleti-floater-toggle {
+    background: #1d2327;
+    color: #fff;
+}
+.transleti-color-light .transleti-floater-toggle {
+    background: #fff;
+    color: #1d2327;
+    border: 1px solid #ddd;
+}
+.transleti-color-blue .transleti-floater-toggle {
+    background: #2271b1;
+    color: #fff;
+}
+.transleti-color-red .transleti-floater-toggle {
+    background: #d63638;
+    color: #fff;
+}
+.transleti-color-green .transleti-floater-toggle {
+    background: #00a32a;
+    color: #fff;
+}
+
+/* Dropdown */
+.transleti-floater-dropdown {
+    position: absolute;
+    bottom: 100%;
+    right: 0;
+    margin-bottom: 8px;
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+    min-width: 180px;
+    overflow: hidden;
+}
+.transleti-floater-top-right .transleti-floater-dropdown,
+.transleti-floater-top-left .transleti-floater-dropdown {
+    bottom: auto;
+    top: 100%;
+    margin-bottom: 0;
+    margin-top: 8px;
+}
+.transleti-floater-bottom-left .transleti-floater-dropdown,
+.transleti-floater-top-left .transleti-floater-dropdown {
+    right: auto;
+    left: 0;
+}
+.transleti-floater-dropdown .transleti-lang-item a {
+    padding: 8px 16px;
+    color: #1d2327;
+}
+.transleti-floater-dropdown .transleti-lang-item a:hover {
+    background: #f0f6fc;
+}
+.transleti-floater-dropdown .transleti-lang-item.transleti-active a {
+    background: #e8f0fe;
+}

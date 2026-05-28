@@ -1,0 +1,854 @@
+<?php
+
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+/**
+ * LibreTranslate integration for automatic machine translation.
+ */
+class Transleti_Machine_Translator {
+
+    private array $settings;
+    private ?Transleti_Api_Client $api_client = null;
+    private const MAX_BATCH_SIZE  = 10;
+    private const MAX_CHAR_LENGTH = 4000;
+
+    public function __construct( array $settings ) {
+        $this->settings = $settings;
+    }
+
+    /**
+     * Check if machine translation is available.
+     */
+    public function is_available(): bool {
+        return $this->settings['machine_translation'] === 'yes'
+            && ! empty( $this->settings['libretranslate_url'] );
+    }
+
+    /**
+     * Lazy-construct the gateway client. Kept lazy so the constructor doesn't
+     * wake up during cache warmups that never reach a translate call.
+     */
+    private function api(): Transleti_Api_Client {
+        if ( $this->api_client === null ) {
+            $this->api_client = new Transleti_Api_Client( $this->settings['api_key'] ?? '' );
+        }
+        return $this->api_client;
+    }
+
+    /**
+     * Gate: verify the configured api_key is active for this domain.
+     * On failure we persist the last error so the settings screen can surface
+     * it, and return false so callers can short-circuit without spending any
+     * HTTP budget on requests the LT proxy would reject anyway.
+     */
+    private function api_key_ok(): bool {
+        $status = $this->api()->check_status();
+        if ( $status['valid'] ) {
+            delete_option( 'transleti_api_last_error' );
+            return true;
+        }
+        update_option( 'transleti_api_last_error', [
+            'code'    => $status['code'],
+            'message' => $status['message'],
+            'time'    => time(),
+        ], false );
+        return false;
+    }
+
+    /**
+     * Translate an array of strings.
+     *
+     * @param array  $strings     Array of strings to translate (keyed by index)
+     * @param string $target_lang Target language locale (e.g. 'es', 'fr_FR')
+     * @param string $source_lang Source language locale
+     * @return array Translated strings keyed by original string
+     */
+    public function translate( array $strings, string $target_lang, string $source_lang ): array {
+        if ( empty( $strings ) || ! $this->is_available() ) {
+            return [];
+        }
+        if ( ! $this->api_key_ok() ) {
+            return [];
+        }
+
+        $languages  = Transleti_Core::get_instance()->get_component( 'languages' );
+        $source_iso = $languages ? $languages->get_iso_code( $source_lang ) : substr( $source_lang, 0, 2 );
+        $target_iso = $languages ? $languages->get_iso_code( $target_lang ) : substr( $target_lang, 0, 2 );
+
+        // Protect special content and prepare for API
+        $protected = [];
+        $texts_for_api = [];
+        foreach ( $strings as $key => $string ) {
+            $p = $this->protect_special_content( $string, $target_iso );
+            $protected[ $key ] = $p;
+            $texts_for_api[ $key ] = $p['text'];
+        }
+
+        $results = [];
+        $strings_indexed = array_values( $strings );
+        $keys_indexed    = array_keys( $strings );
+
+        // Batch translate in chunks
+        $chunks = array_chunk( $texts_for_api, self::MAX_BATCH_SIZE, true );
+        foreach ( $chunks as $chunk ) {
+            $batch_results = $this->translate_batch( array_values( $chunk ), $source_iso, $target_iso );
+
+            if ( $batch_results !== false ) {
+                $chunk_keys = array_keys( $chunk );
+                foreach ( $batch_results as $i => $translated ) {
+                    $original_key    = $chunk_keys[ $i ];
+                    $original_string = $strings[ $original_key ] ?? '';
+
+                    // Restore protected content
+                    $translated = $this->restore_special_content( $translated, $protected[ $original_key ] );
+
+                    // Safety: if the translation lost any printf-style or template
+                    // placeholders that the original had, it can crash callers
+                    // like sprintf(). Fall back to the original so we at least
+                    // don't break the page.
+                    if ( ! $this->placeholders_preserved( $original_string, $translated ) ) {
+                        $translated = $original_string;
+                    }
+
+                    // DNT integrity: some models (notably Thai) silently mangle
+                    // the placeholder ("DNTPH0" → "DNTAV0"), so restore_special_content
+                    // cannot put the brand back and the result ends up with a
+                    // garbage token instead. Fall through to the brand-isolation
+                    // retry which translates segments around the brand instead
+                    // of relying on placeholder survival.
+                    $dnt_ok = $this->dnt_words_preserved( $protected[ $original_key ], $translated );
+
+                    // Hallucination guard: LT (Argos) sometimes returns
+                    // Latin-script output for non-Latin targets. When that
+                    // happens it's usually a brand-name short-circuit — the
+                    // brand isolation retry (split on separators, translate
+                    // segments independently) salvages the descriptive parts.
+                    if ( ! $dnt_ok || ! $this->translation_uses_target_script( $original_string, $translated, $target_iso ) ) {
+                        $retry = $this->retry_with_brand_isolation( $original_string, $source_iso, $target_iso );
+                        if ( $retry === null ) {
+                            // Last resort: accept the original verbatim if it
+                            // is objectively untranslatable (LT echoed the
+                            // input, or the string is brand-only after DNT
+                            // stripping). Bad LT outputs fail both signals
+                            // and are still dropped.
+                            if ( $this->should_accept_echo( $original_string, $translated, $protected[ $original_key ] ) ) {
+                                $results[ $original_string ] = $original_string;
+                            }
+                            continue;
+                        }
+                        $translated = $retry;
+                    }
+
+                    $results[ $original_string ] = $translated;
+                }
+            }
+        }
+
+        // Regional vocabulary post-processing: LT emits one variant per ISO
+        // base (one `pt`, one `en`), so pt_BR and pt_PT come back identical
+        // and Google de-duplicates the regional pages. Substitute distinctive
+        // regional vocabulary so each variant is genuinely its own market.
+        $results = Transleti_Regional_Dictionary::apply_array( $results, $target_lang );
+
+        return $results;
+    }
+
+    /**
+     * Translate a single string.
+     */
+    public function translate_single( string $text, string $target_lang, string $source_lang ): ?string {
+        $result = $this->translate( [ $text ], $target_lang, $source_lang );
+        return $result[ $text ] ?? null;
+    }
+
+    /**
+     * Translate strings for multiple target languages in parallel via curl_multi.
+     * The LibreTranslate proxy has a Redis queue with N workers, so firing
+     * several requests at once lets them be serviced concurrently instead of
+     * serially — roughly turns N sequential HTTP waits into max(1) HTTP wait.
+     *
+     * @param array  $strings_by_lang  [ lang_locale => [ strings ] ]
+     * @param string $source_lang      Source language locale
+     * @return array [ lang_locale => [ original_string => translated_string ] ]
+     */
+    public function translate_multi_lang( array $strings_by_lang, string $source_lang ): array {
+        if ( empty( $strings_by_lang ) || ! $this->is_available() ) {
+            return [];
+        }
+        if ( ! $this->api_key_ok() ) {
+            return [];
+        }
+
+        $languages  = Transleti_Core::get_instance()->get_component( 'languages' );
+        $source_iso = $languages ? $languages->get_iso_code( $source_lang ) : substr( $source_lang, 0, 2 );
+        $url        = rtrim( $this->settings['libretranslate_url'], '/' ) . '/translate';
+        $api_key    = $this->api()->get_api_key();
+        $domain     = $this->api()->get_domain();
+
+        // Build one parallel HTTP request per (lang, chunk).
+        $http_requests = [];
+        $request_meta  = [];
+
+        foreach ( $strings_by_lang as $lang => $strings ) {
+            if ( empty( $strings ) ) {
+                continue;
+            }
+            $target_iso = $languages ? $languages->get_iso_code( $lang ) : substr( $lang, 0, 2 );
+
+            // Protect + keep original-string order stable.
+            $originals     = array_values( $strings );
+            $protected     = [];
+            $texts_for_api = [];
+            foreach ( $originals as $i => $s ) {
+                $p                = $this->protect_special_content( $s, $target_iso );
+                $protected[ $i ]  = $p;
+                $texts_for_api[]  = $p['text'];
+            }
+
+            $chunks = array_chunk( $texts_for_api, self::MAX_BATCH_SIZE );
+            $offset = 0;
+            foreach ( $chunks as $chunk ) {
+                $key                   = count( $http_requests );
+                $http_requests[ $key ] = [
+                    'url'     => $url,
+                    'type'    => 'POST',
+                    'headers' => [ 'Content-Type' => 'application/json' ],
+                    'data'    => wp_json_encode( [
+                        'q'       => $chunk,
+                        'source'  => $source_iso,
+                        'target'  => $target_iso,
+                        'format'  => 'text',
+                        'api_key' => $api_key,
+                        'domain'  => $domain,
+                    ] ),
+                ];
+                $request_meta[ $key ] = [
+                    'lang'       => $lang,
+                    'originals'  => $originals,
+                    'protected'  => $protected,
+                    'offset'     => $offset,
+                    'chunk_size' => count( $chunk ),
+                ];
+                $offset += count( $chunk );
+            }
+        }
+
+        if ( empty( $http_requests ) ) {
+            return [];
+        }
+
+        // Fan-out via WP's Requests library — preserves parallelism without
+        // calling curl_* directly (Plugin Check rejects raw curl in plugins).
+        // Per-request timeout must stay well below PHP's max_execution_time
+        // (120s in run_batch()) so a single hanging LT call can't blow the
+        // whole batch tick. 30s is enough for a healthy LT response, short
+        // enough that even 3 sequential slow calls fit inside one cron tick.
+        $responses = \WpOrg\Requests\Requests::request_multiple(
+            $http_requests,
+            [ 'timeout' => 30 ]
+        );
+
+        // Collect + post-process.
+        $results = [];
+        foreach ( $responses as $key => $response ) {
+            if ( ! isset( $request_meta[ $key ] ) ) {
+                continue;
+            }
+            $req = $request_meta[ $key ];
+
+            if ( $response instanceof \WpOrg\Requests\Exception ) {
+                continue;
+            }
+            if ( ! $response->success || empty( $response->body ) ) {
+                continue;
+            }
+            $data = json_decode( $response->body, true );
+            if ( ! isset( $data['translatedText'] ) ) {
+                continue;
+            }
+
+            $translated_arr = (array) $data['translatedText'];
+            foreach ( $translated_arr as $i => $translated ) {
+                $idx = $req['offset'] + $i;
+                if ( ! isset( $req['originals'][ $idx ] ) ) {
+                    continue;
+                }
+                $original = $req['originals'][ $idx ];
+                $t        = $this->restore_special_content( $translated, $req['protected'][ $idx ] );
+                if ( ! $this->placeholders_preserved( $original, $t ) ) {
+                    $t = $original;
+                }
+                $lang_iso = $languages ? $languages->get_iso_code( $req['lang'] ) : substr( $req['lang'], 0, 2 );
+                $dnt_ok   = $this->dnt_words_preserved( $req['protected'][ $idx ], $t );
+                if ( ! $dnt_ok || ! $this->translation_uses_target_script( $original, $t, $lang_iso ) ) {
+                    // Brand-isolation retry: split on separators and translate
+                    // segments individually. Recovers cases like Hebrew/Arabic
+                    // SEO titles where a brand token short-circuits the model,
+                    // and Thai which silently mangles DNT placeholders.
+                    $retry = $this->retry_with_brand_isolation( $original, $source_iso, $lang_iso );
+                    if ( $retry === null ) {
+                        if ( $this->should_accept_echo( $original, $t, $req['protected'][ $idx ] ) ) {
+                            $results[ $req['lang'] ][ $original ] = $original;
+                        }
+                        continue;
+                    }
+                    $t = $retry;
+                }
+                $results[ $req['lang'] ][ $original ] = $t;
+            }
+        }
+
+        // See translate(): apply regional vocabulary per target locale.
+        foreach ( $results as $lang => $map ) {
+            $results[ $lang ] = Transleti_Regional_Dictionary::apply_array( $map, $lang );
+        }
+
+        return $results;
+    }
+
+    /**
+     * Send a batch of strings to LibreTranslate API.
+     *
+     * @return array|false Array of translated strings or false on failure
+     */
+    private function translate_batch( array $strings, string $source, string $target ): array|false {
+        $url = rtrim( $this->settings['libretranslate_url'], '/' ) . '/translate';
+
+        $body = [
+            'q'       => $strings,
+            'source'  => $source,
+            'target'  => $target,
+            'format'  => 'text',
+            'api_key' => $this->api()->get_api_key(),
+            'domain'  => $this->api()->get_domain(),
+        ];
+
+        $response = wp_remote_post( $url, [
+            'timeout' => 30,
+            'headers' => [ 'Content-Type' => 'application/json' ],
+            'body'    => wp_json_encode( $body ),
+        ] );
+
+        if ( is_wp_error( $response ) ) {
+            return false;
+        }
+
+        $status = wp_remote_retrieve_response_code( $response );
+        if ( $status !== 200 ) {
+            return false;
+        }
+
+        $data = json_decode( wp_remote_retrieve_body( $response ), true );
+        if ( ! isset( $data['translatedText'] ) ) {
+            return false;
+        }
+
+        return (array) $data['translatedText'];
+    }
+
+    /**
+     * Brand-isolation retry. Fires when a translation comes back failing the
+     * target-script check — almost always because a proper-noun token (site
+     * name, product name) inside the source string caused LT to short-circuit
+     * and echo the input. Splitting on the common SEO/title separators lets us
+     * translate the descriptive segments in isolation and re-assemble with the
+     * brand token preserved in place.
+     *
+     * Returns the assembled translation, or null if the result still has no
+     * target-script characters (i.e. nothing translatable was recovered) so
+     * the caller can decide whether to skip the string.
+     */
+    private function retry_with_brand_isolation( string $original, string $source_iso, string $target_iso ): ?string {
+        // Separators common in SEO titles, feed names, breadcrumbs, footers.
+        // Capture the delimiter so we can re-insert it verbatim on reassembly.
+        $pattern = '/(\s+[-—–»|:·]\s+)/u';
+        $parts   = preg_split( $pattern, $original, -1, PREG_SPLIT_DELIM_CAPTURE );
+        if ( count( $parts ) < 3 ) {
+            // No SEO separator → try splitting on DNT words instead. This
+            // catches phrases like "View all posts by TransLeti" where the
+            // brand sits inside a sentence: split on " TransLeti ", translate
+            // the surrounding fragments, and re-insert the brand verbatim.
+            // Without this, the DNT-mangled path returns null and the row
+            // ends up stuck in the dictionary forever.
+            $dnt_words = $this->get_dnt_words();
+            foreach ( $dnt_words as $word ) {
+                if ( $word === '' || mb_strlen( $word ) < 3 ) {
+                    continue;
+                }
+                if ( strpos( $original, $word ) === false ) {
+                    continue;
+                }
+                $split = preg_split(
+                    '/(' . preg_quote( $word, '/' ) . ')/u',
+                    $original,
+                    -1,
+                    PREG_SPLIT_DELIM_CAPTURE
+                );
+                if ( count( $split ) < 3 ) {
+                    continue;
+                }
+                $parts = $split;
+                break;
+            }
+            if ( count( $parts ) < 3 ) {
+                return null;
+            }
+        }
+
+        // Even indices are segments, odd indices are delimiters.
+        $segments_to_translate = [];
+        foreach ( $parts as $i => $part ) {
+            if ( $i % 2 === 0 && trim( $part ) !== '' ) {
+                $segments_to_translate[ $i ] = $part;
+            }
+        }
+        if ( empty( $segments_to_translate ) ) {
+            return null;
+        }
+
+        $batch_result = $this->translate_batch( array_values( $segments_to_translate ), $source_iso, $target_iso );
+        if ( $batch_result === false ) {
+            return null;
+        }
+
+        // Map batch results back to original segment indices.
+        $translated_by_idx = [];
+        $i = 0;
+        foreach ( $segments_to_translate as $orig_idx => $_unused ) {
+            $translated_by_idx[ $orig_idx ] = $batch_result[ $i ] ?? '';
+            $i++;
+        }
+
+        // Reassemble: per-segment, accept the translation if it contains the
+        // target script OR is identical to the source (brand-only segment that
+        // LT echoed — keep as-is). Otherwise restore the original segment.
+        // Preserve leading/trailing whitespace from the source segment: LT
+        // strips boundary whitespace ("by " → "by"), so when we split on a
+        // DNT word the reassembled output would glue "ByTransLeti" together.
+        $assembled = '';
+        foreach ( $parts as $idx => $part ) {
+            if ( ! isset( $translated_by_idx[ $idx ] ) ) {
+                $assembled .= $part; // delimiter or empty
+                continue;
+            }
+            $t = (string) $translated_by_idx[ $idx ];
+            $is_target_script = $this->translation_uses_target_script( $part, $t, $target_iso );
+            $is_echo          = strcasecmp( trim( $part ), trim( $t ) ) === 0;
+            $chosen           = ( $is_target_script || $is_echo ) ? $t : $part;
+            if ( preg_match( '/^(\s*)(.*?)(\s*)$/su', $part, $m ) ) {
+                $chosen = $m[1] . trim( $chosen ) . $m[3];
+            }
+            $assembled .= $chosen;
+        }
+
+        // Final guard: the reassembled string must contain target script
+        // somewhere — otherwise the retry produced nothing useful and the
+        // caller should drop the result rather than store a Latin-only echo.
+        if ( ! $this->translation_uses_target_script( $original, $assembled, $target_iso ) ) {
+            return null;
+        }
+
+        return $assembled;
+    }
+
+    /**
+     * Protect HTML entities, shortcodes, and do-not-translate words.
+     *
+     * DNT placeholders are applied for ALL targets (including non-Latin).
+     * Empirically the Argos models for he/zh/ko/ja/hi/el/ru preserve
+     * "DNTPH0"-style tokens unchanged, and isolating the brand this way
+     * is the only reliable signal that prevents short-circuit when a
+     * proper-noun token (site name) appears alongside translatable text
+     * — without it, models like Hebrew echo the whole input in Latin.
+     * Thai corrupts the placeholder ("DNTPH0" → "DNTAV0"); that case is
+     * caught by placeholders_preserved() and the caller falls back to
+     * the brand-isolation retry path.
+     *
+     * The DNT list is augmented automatically with the site's blogname
+     * so the user does not need to register their own brand manually —
+     * SEO titles like "BrandName - tagline" then translate cleanly to
+     * "BrandName - <translated tagline>" instead of staying in English.
+     *
+     * @return array{text: string, entities: array, shortcodes: array, dnt: array}
+     */
+    private function protect_special_content( string $text, string $target_iso = '' ): array {
+        $protected = [
+            'text'       => $text,
+            'entities'   => [],
+            'shortcodes' => [],
+            'dnt'        => [],
+            'cdata'      => null,
+        ];
+
+        // 0. Unwrap RSS/feed CDATA so LT sees plain text. Without this, models
+        //    return garbage like "שם הסרטון: [CDATA]" for "<![CDATA[News]]>",
+        //    leaving the row stuck forever in the dictionary. We only handle
+        //    the single-wrapper case (one full <![CDATA[...]]> spanning the
+        //    whole string) which covers the feed-template path that generates
+        //    these entries. Multi-wrapper / nested CDATA is left alone.
+        if ( preg_match( '/^\s*<!\[CDATA\[(.*?)\]\]>\s*$/s', $protected['text'], $m ) ) {
+            $protected['cdata'] = true;
+            $protected['text']  = $m[1];
+        }
+
+        // 1. Protect do-not-translate words (user list + auto-detected blogname).
+        $dnt_words = $this->get_dnt_words();
+        if ( ! empty( $dnt_words ) ) {
+            foreach ( $dnt_words as $i => $word ) {
+                $placeholder = 'DNTPH' . $i;
+                if ( strpos( $protected['text'], $word ) !== false ) {
+                    $protected['dnt'][ $placeholder ] = $word;
+                    $protected['text'] = str_replace( $word, $placeholder, $protected['text'] );
+                }
+            }
+        }
+
+        // 2. Protect HTML entities: &amp; &#8217; &hellip; etc.
+        if ( preg_match_all( '/&(?:#(?:x[0-9a-fA-F]+|[0-9]+)|[a-zA-Z][a-zA-Z0-9]*);/', $protected['text'], $matches ) ) {
+            foreach ( $matches[0] as $i => $entity ) {
+                $placeholder = 'HTEPH' . $i;
+                $protected['entities'][ $placeholder ] = $entity;
+            }
+            $protected['text'] = str_replace(
+                array_values( $protected['entities'] ),
+                array_keys( $protected['entities'] ),
+                $protected['text']
+            );
+        }
+
+        // 3. Protect shortcodes, placeholders, URLs and emails.
+        // Patterns are applied in order. Longer/more-specific patterns run first so
+        // they are not partially consumed by shorter ones (e.g. %%foo%% before %foo%).
+        $patterns = [
+            // Inline HTML tags: <strong>, </strong>, <a href="...">, <br/>, <span class="x">, etc.
+            // Must run before URLs so href attributes are captured with the tag.
+            '/<\/?[a-zA-Z][a-zA-Z0-9]*\b(?:\s+[^>]*)?\/?>/',
+            // URLs (http/https) — LibreTranslate sometimes splits domains on dots
+            '/\bhttps?:\/\/[^\s<>"\'\]]+/i',
+            // Email addresses
+            '/[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}/',
+            // WordPress shortcodes: [foo] [/foo] [foo attr="x"] [foo /] [foo attr="x" /]
+            '/\[\/?[a-zA-Z_][\w-]*(?:\s+[^\[\]]*)?\/?\]/',
+            // Double-percent placeholders: %%post_title%%, %%sitename%% (Yoast, SEOPress, AIOSEO)
+            '/%%[a-zA-Z_][\w-]*%%/',
+            // printf positional with type: %1$s, %2$d, %10$1.2f (must run before %word% and %s)
+            '/%\d+\$[-+0-9.\' ]*[bcdeEfFgGhHosuxX]/',
+            // printf bare specifier: %s, %d, %f, %05d, %-10s, %.2f
+            '/%[-+0-9.\' ]*[bcdeEfFgGhHosuxX]/',
+            // Single-percent placeholders: %site_title%, %current_year%, %astra% (Astra, themes)
+            '/%[a-zA-Z_][\w-]*%/',
+            // Triple-curly: {{{raw_html}}} or {{{ raw_html }}} (Mustache raw output)
+            '/\{\{\{\s*[a-zA-Z_][\w.-]*\s*\}\}\}/',
+            // Double-curly: {{variable}} or {{ variable }} (Handlebars, Vue, Angular, themes)
+            '/\{\{\s*[a-zA-Z_][\w.-]*\s*\}\}/',
+        ];
+
+        $scph_index = 0;
+        foreach ( $patterns as $pattern ) {
+            $protected['text'] = preg_replace_callback(
+                $pattern,
+                function ( $matches ) use ( &$protected, &$scph_index ) {
+                    $placeholder = 'SCPH' . $scph_index++;
+                    $protected['shortcodes'][ $placeholder ] = $matches[0];
+                    return $placeholder;
+                },
+                $protected['text']
+            );
+        }
+
+        // Pad placeholders adjacent to word chars with spaces so LT tokenizes them
+        // as separate words. Without this, `%2$sall%3$s` becomes `SCPH1all SCPH2`,
+        // LT treats `SCPH1all` as a single token, and "all" is never translated.
+        $protected['pad_left']  = [];
+        $protected['pad_right'] = [];
+        foreach ( array_keys( $protected['shortcodes'] ) as $key ) {
+            $pos = strpos( $protected['text'], $key );
+            if ( $pos === false ) {
+                continue;
+            }
+            $klen   = strlen( $key );
+            $before = $pos > 0 ? $protected['text'][ $pos - 1 ] : '';
+            $after  = isset( $protected['text'][ $pos + $klen ] ) ? $protected['text'][ $pos + $klen ] : '';
+            $needs_left  = $before !== '' && ! ctype_space( $before );
+            $needs_right = $after  !== '' && ! ctype_space( $after );
+            if ( $needs_left || $needs_right ) {
+                $replacement = ( $needs_left ? ' ' : '' ) . $key . ( $needs_right ? ' ' : '' );
+                $protected['text'] = substr_replace( $protected['text'], $replacement, $pos, $klen );
+                if ( $needs_left ) {
+                    $protected['pad_left'][ $key ] = true;
+                }
+                if ( $needs_right ) {
+                    $protected['pad_right'][ $key ] = true;
+                }
+            }
+        }
+
+        return $protected;
+    }
+
+    /**
+     * Restore protected content after translation.
+     */
+    private function restore_special_content( string $translated, array $protected_data ): string {
+        // Restore in reverse order: shortcodes first (may contain entities), then entities, then DNT
+        if ( ! empty( $protected_data['shortcodes'] ) ) {
+            foreach ( $protected_data['shortcodes'] as $key => $original ) {
+                $pad_left  = ! empty( $protected_data['pad_left'][ $key ] );
+                $pad_right = ! empty( $protected_data['pad_right'][ $key ] );
+                if ( $pad_left || $pad_right ) {
+                    // Strip the spaces we injected during protection (at most one on each side).
+                    $pattern = '/'
+                             . ( $pad_left  ? '\s?' : '' )
+                             . preg_quote( $key, '/' )
+                             . ( $pad_right ? '\s?' : '' )
+                             . '/';
+                    $translated = preg_replace_callback(
+                        $pattern,
+                        static function () use ( $original ) {
+                            return $original;
+                        },
+                        $translated,
+                        1
+                    );
+                } else {
+                    $translated = str_replace( $key, $original, $translated );
+                }
+            }
+        }
+
+        if ( ! empty( $protected_data['entities'] ) ) {
+            $translated = str_replace(
+                array_keys( $protected_data['entities'] ),
+                array_values( $protected_data['entities'] ),
+                $translated
+            );
+        }
+
+        if ( ! empty( $protected_data['dnt'] ) ) {
+            $translated = str_replace(
+                array_keys( $protected_data['dnt'] ),
+                array_values( $protected_data['dnt'] ),
+                $translated
+            );
+        }
+
+        // Re-wrap CDATA if it was stripped during protection (feed entries).
+        if ( ! empty( $protected_data['cdata'] ) ) {
+            $translated = '<![CDATA[' . $translated . ']]>';
+        }
+
+        return $translated;
+    }
+
+    /**
+     * Ensure every placeholder present in the original still appears in the
+     * translation. Any mismatch means LibreTranslate corrupted it and the
+     * result must not be trusted (sprintf, str_replace, icl_t() would all
+     * misbehave — sometimes fatally).
+     *
+     * Shortcodes are checked too: LT sometimes merges adjacent bracketed
+     * tokens like "[cookie_settings][cookie_button]" into a single one,
+     * which silently strips the second button from the rendered banner.
+     */
+    /**
+     * Decide whether to accept the original string as its own "translation"
+     * after all automatic strategies have failed. Two acceptance signals:
+     *
+     *  1. LT echoed the input verbatim (modulo case/whitespace) — the model
+     *     declared the string untranslatable.
+     *  2. Stripping all DNT-protected words from the original leaves nothing
+     *     but symbols/digits/whitespace — the string is brand-only (perhaps
+     *     wrapped in "© 2026 …" or "… » Feed") and has no translatable
+     *     content. LT's exact output may differ ("© 2026 X" → "2026 X")
+     *     but the correct rendering for the dictionary is still the original.
+     *
+     * Returning true lets the caller store the original verbatim with
+     * status=MACHINE_TRANSLATED so the cron stops retrying and the stuck-
+     * strings notice clears for objectively untranslatable input. Real bad
+     * translations (gibberish, wrong language) fail both signals and are
+     * still dropped.
+     */
+    private function should_accept_echo( string $original, string $translated, array $protected_data ): bool {
+        if ( strcasecmp( trim( $original ), trim( $translated ) ) === 0 ) {
+            return true;
+        }
+        $residue = $original;
+        foreach ( $protected_data['dnt'] ?? [] as $word ) {
+            if ( is_string( $word ) && $word !== '' ) {
+                $residue = str_replace( $word, '', $residue );
+            }
+        }
+        // Strip RSS/feed CDATA wrappers and any HTML/XML tags before the
+        // letter check. Without this, brand-only feed entries like
+        // "<![CDATA[TransLeti]]>" leave "CDATA" letters in the residue and
+        // get rejected, leaving them stuck forever in the notice (and
+        // unreachable via the visual editor since they only exist in feeds).
+        $residue = preg_replace( '/<!\[CDATA\[(.*?)\]\]>/s', '$1', $residue );
+        $residue = preg_replace( '/<!\[CDATA\[/', '', $residue );
+        $residue = preg_replace( '/<[^>]*>/s', '', $residue );
+        return ! preg_match( '/\p{L}/u', $residue );
+    }
+
+    /**
+     * Verify that every DNT word from the protected set ended up in the
+     * restored translation. Some models (Thai is the known offender) mangle
+     * the placeholder token mid-translation ("DNTPH0" → "DNTAV0"), which
+     * leaves restore_special_content() unable to swap the brand back in and
+     * the output ends up with a garbage placeholder where the brand should
+     * be. Returning false here triggers the brand-isolation retry path.
+     */
+    private function dnt_words_preserved( array $protected_data, string $translated ): bool {
+        $dnt = $protected_data['dnt'] ?? [];
+        if ( empty( $dnt ) ) {
+            return true;
+        }
+        foreach ( $dnt as $key => $word ) {
+            if ( $word === '' ) {
+                continue;
+            }
+            if ( strpos( $translated, $word ) === false ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function placeholders_preserved( string $original, string $translated ): bool {
+        $patterns = [
+            '/%\d+\$[-+0-9.\' ]*[bcdeEfFgGhHosuxX]/',  // %1$s, %2$d
+            '/%[-+0-9.\' ]*[bcdeEfFgGhHosuxX]/',       // %s, %d, %05d
+            '/%%[a-zA-Z_][\w-]*%%/',                     // %%placeholder%%
+            '/%[a-zA-Z_][\w-]*%/',                        // %placeholder%
+            '/\{\{\{\s*[a-zA-Z_][\w.-]*\s*\}\}\}/',     // {{{var}}}
+            '/\{\{\s*[a-zA-Z_][\w.-]*\s*\}\}/',          // {{var}}
+            '/\[\/?[a-zA-Z_][\w-]*(?:\s+[^\[\]]*)?\/?\]/', // [shortcode] [/foo] [foo attr="x"]
+        ];
+
+        // Strip RSS/feed CDATA wrappers before counting. <![CDATA[News]]>
+        // contains "[News]" which matches the shortcode pattern, but the
+        // Arabic/Hebrew translation <![CDATA[الأخبار]]> has no Latin shortcode
+        // → counts differ → translation gets rejected and original restored,
+        // leaving the row stuck forever. The wrapper itself is preserved
+        // structurally by restore_special_content(), so it's safe to remove
+        // here.
+        $strip_cdata = static function ( string $s ): string {
+            $s = preg_replace( '/<!\[CDATA\[(.*?)\]\]>/s', '$1', $s );
+            return preg_replace( '/<!\[CDATA\[/', '', $s );
+        };
+        $original_for_check  = $strip_cdata( $original );
+        $translated_for_check = $strip_cdata( $translated );
+
+        foreach ( $patterns as $pattern ) {
+            $orig_count  = preg_match_all( $pattern, $original_for_check, $m_o );
+            $trans_count = preg_match_all( $pattern, $translated_for_check, $m_t );
+            if ( $orig_count !== $trans_count ) {
+                return false;
+            }
+            if ( $orig_count > 0 ) {
+                sort( $m_o[0] );
+                sort( $m_t[0] );
+                if ( $m_o[0] !== $m_t[0] ) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether this target ISO writes in a non-Latin script. Used both by
+     * the post-translation validator and by protect_special_content() to
+     * decide whether DNT placeholders are safe to use.
+     */
+    private function is_non_latin_target( string $target_iso ): bool {
+        return isset( self::script_ranges()[ $target_iso ] );
+    }
+
+    /**
+     * Map of ISO → regex matching one character in that script. Single
+     * source of truth shared by translation_uses_target_script() and
+     * is_non_latin_target().
+     *
+     * @return array<string,string>
+     */
+    private static function script_ranges(): array {
+        static $ranges = [
+            'ar' => '/[\x{0600}-\x{06FF}\x{0750}-\x{077F}\x{FB50}-\x{FDFF}\x{FE70}-\x{FEFF}]/u',
+            'fa' => '/[\x{0600}-\x{06FF}\x{0750}-\x{077F}\x{FB50}-\x{FDFF}\x{FE70}-\x{FEFF}]/u',
+            'ur' => '/[\x{0600}-\x{06FF}\x{0750}-\x{077F}\x{FB50}-\x{FDFF}\x{FE70}-\x{FEFF}]/u',
+            'he' => '/[\x{0590}-\x{05FF}\x{FB1D}-\x{FB4F}]/u',
+            'zh' => '/[\x{4E00}-\x{9FFF}\x{3400}-\x{4DBF}]/u',
+            'ja' => '/[\x{3040}-\x{309F}\x{30A0}-\x{30FF}\x{4E00}-\x{9FFF}]/u',
+            'ko' => '/[\x{AC00}-\x{D7AF}\x{1100}-\x{11FF}\x{3130}-\x{318F}]/u',
+            'th' => '/[\x{0E00}-\x{0E7F}]/u',
+            'hi' => '/[\x{0900}-\x{097F}]/u',
+            'el' => '/[\x{0370}-\x{03FF}\x{1F00}-\x{1FFF}]/u',
+            'ru' => '/[\x{0400}-\x{04FF}]/u',
+            'uk' => '/[\x{0400}-\x{04FF}]/u',
+            'bg' => '/[\x{0400}-\x{04FF}]/u',
+            'sr' => '/[\x{0400}-\x{04FF}]/u',
+            'be' => '/[\x{0400}-\x{04FF}]/u',
+            'mk' => '/[\x{0400}-\x{04FF}]/u',
+            'ka' => '/[\x{10A0}-\x{10FF}\x{2D00}-\x{2D2F}]/u',
+            'hy' => '/[\x{0530}-\x{058F}]/u',
+            'am' => '/[\x{1200}-\x{137F}]/u',
+        ];
+        return $ranges;
+    }
+
+    private function translation_uses_target_script( string $original, string $translated, string $target_iso ): bool {
+        $script_ranges = self::script_ranges();
+
+        if ( ! isset( $script_ranges[ $target_iso ] ) ) {
+            return true;
+        }
+
+        // Need ≥3 lowercase Latin letters in source — that filters out
+        // acronyms / initialisms / brand codes ("API", "SEO", "JSON", "RSD",
+        // "TRANSLETI") and pure-numeric / pure-symbol strings, which all
+        // legitimately come back identical in non-Latin scripts. Real
+        // translatable phrases always contain lowercase letters.
+        if ( preg_match_all( '/[a-z]/', $original ) < 3 ) {
+            return true;
+        }
+
+        return (bool) preg_match( $script_ranges[ $target_iso ], $translated );
+    }
+
+    /**
+     * Get the do-not-translate word list.
+     */
+    private function get_dnt_words(): array {
+        static $words = null;
+        if ( $words === null ) {
+            $raw     = $this->settings['do_not_translate'] ?? '';
+            $words   = array_filter( array_map( 'trim', explode( "\n", $raw ) ) );
+
+            // Auto-protect the site's brand name extracted from blogname. Many
+            // sites set blogname to a full SEO phrase ("Brand - Tagline" or
+            // "Brand | Subtitle") — using the entire phrase as a DNT word would
+            // match SEO titles whole and replace them with a single placeholder,
+            // bypassing translation entirely. Take only the first segment (the
+            // brand portion) and skip if it is too short to disambiguate or too
+            // long to plausibly be a brand. SEO strings ("Brand - description",
+            // "© 2026 Brand", "Brand » Feed") then short-circuit LT on Hebrew/
+            // Arabic; isolating the brand here is what keeps those titles
+            // translating cleanly across all target languages.
+            $blogname = trim( (string) get_bloginfo( 'name' ) );
+            if ( $blogname !== '' ) {
+                $brand_parts = preg_split( '/\s+[-—–»|:·]\s+/u', $blogname, 2 );
+                $brand       = trim( $brand_parts[0] ?? '' );
+                if ( $brand !== '' && mb_strlen( $brand ) >= 3 && mb_strlen( $brand ) <= 40 ) {
+                    $words[] = $brand;
+                }
+            }
+
+            $words = array_values( array_unique( $words ) );
+            // Sort by length descending (longer phrases first)
+            usort( $words, fn( $a, $b ) => strlen( $b ) - strlen( $a ) );
+        }
+        return $words;
+    }
+}

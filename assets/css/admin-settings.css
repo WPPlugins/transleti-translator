@@ -1,0 +1,973 @@
+/* Transleti Translator — Admin Settings (Modern UI) */
+
+/* =============================================
+   CSS Variables
+   ============================================= */
+:root {
+    --transleti-primary: #F55F35;
+    --transleti-primary-dark: #d94a1f;
+    --transleti-primary-light: #fdddd3;
+    --transleti-accent: #06b6d4;
+    --transleti-success: #10b981;
+    --transleti-warning: #f59e0b;
+    --transleti-danger: #ef4444;
+    --transleti-text: #1e293b;
+    --transleti-text-secondary: #64748b;
+    --transleti-text-muted: #94a3b8;
+    --transleti-bg: #f8fafc;
+    --transleti-card-bg: #ffffff;
+    --transleti-border: #e2e8f0;
+    --transleti-radius: 12px;
+    --transleti-radius-sm: 8px;
+    --transleti-shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06);
+    --transleti-shadow-md: 0 4px 6px -1px rgba(0,0,0,.1), 0 2px 4px -2px rgba(0,0,0,.1);
+    --transleti-shadow-lg: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1);
+    --transleti-transition: .2s ease;
+}
+
+/* =============================================
+   Main Wrapper
+   ============================================= */
+/* Trim the default WP admin content padding so our wrapper sits closer to the sidebar. */
+#wpbody-content {
+    margin-left: -8px;
+}
+@media screen and (max-width: 600px) {
+    #wpbody {
+        margin-left: 6px;
+    }
+}
+/* High-specificity reset: defeat WordPress core `.wrap { margin: 10px 20px 0 2px }`
+   and any 3rd-party admin theme that touches `.wrap`. */
+body.wp-admin .wrap.transleti-settings-wrap,
+body .wrap.transleti-settings-wrap,
+.wrap.transleti-settings-wrap,
+.transleti-settings-wrap {
+    box-sizing: border-box !important;
+    width: auto !important;
+    max-width: 1400px !important;
+    margin: 24px 16px !important;        /* uniform gap; fills available area beside the WP sidebar */
+    padding: 0 !important;
+    float: none !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+/* On very wide screens, cap the width and recenter so it doesn't sprawl. */
+@media (min-width: 1600px) {
+    body.wp-admin .wrap.transleti-settings-wrap,
+    body .wrap.transleti-settings-wrap,
+    .wrap.transleti-settings-wrap,
+    .transleti-settings-wrap {
+        margin: 24px auto !important;
+        max-width: 1400px !important;
+    }
+}
+.transleti-settings-wrap * {
+    box-sizing: border-box;
+}
+
+/* =============================================
+   Header / Branding
+   ============================================= */
+.transleti-header {
+    background: linear-gradient(135deg, var(--transleti-primary) 0%, var(--transleti-primary) 100%);
+    border-radius: var(--transleti-radius) var(--transleti-radius) 0 0;
+    padding: 28px 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+.transleti-header-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+.transleti-tabs .nav-tab.transleti-tab-editor .dashicons-external {
+    font-size: 14px;
+    width: 14px;
+    height: 14px;
+    margin-left: 2px;
+    opacity: .6;
+}
+.transleti-header-icon {
+    width: 56px;
+    height: 56px;
+    background: rgba(255,255,255,.12);
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    backdrop-filter: blur(4px);
+}
+.transleti-header-icon img {
+    width: 42px;
+    height: 42px;
+    object-fit: contain;
+    display: block;
+}
+.transleti-header h1 {
+    color: #fff;
+    font-size: 22px;
+    font-weight: 600;
+    margin: 0;
+    padding: 0;
+    line-height: 1.3;
+}
+.transleti-header .transleti-version {
+    color: rgba(255,255,255,.7);
+    font-size: 12px;
+    font-weight: 400;
+}
+
+/* WP uses <hr class="wp-header-end"> as the marker for where admin notices
+   should be injected. We keep it in the DOM but hide it visually — notices
+   now land between the header and the tabs, where they look right. */
+.transleti-settings-wrap hr.wp-header-end {
+    display: none;
+}
+.transleti-settings-wrap > .notice,
+.transleti-settings-wrap > div.notice {
+    margin: 16px 0 !important;
+}
+
+/* =============================================
+   Tabs
+   ============================================= */
+.transleti-tabs {
+    background: var(--transleti-card-bg);
+    border: none !important;
+    border-bottom: 1px solid var(--transleti-border) !important;
+    margin: 0 !important;
+    padding: 0 16px !important;
+    display: flex;
+    flex-wrap: wrap;        /* let tabs flow to a second line when space runs out */
+    row-gap: 0;
+    gap: 0;
+}
+.transleti-tabs .nav-tab {
+    border: none !important;
+    background: none !important;
+    color: var(--transleti-text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 14px 20px !important;
+    margin: 0 !important;
+    position: relative;
+    transition: color var(--transleti-transition);
+    float: none !important;
+    line-height: 1.4;
+}
+.transleti-tabs .nav-tab:hover {
+    color: var(--transleti-primary);
+    background: none !important;
+}
+.transleti-tabs .nav-tab-active,
+.transleti-tabs .nav-tab-active:hover,
+.transleti-tabs .nav-tab-active:focus {
+    color: var(--transleti-primary) !important;
+    background: none !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+.transleti-tabs .nav-tab-active::after {
+    content: '';
+    position: absolute;
+    bottom: -1px;
+    left: 20px;
+    right: 20px;
+    height: 2px;
+    background: var(--transleti-primary);
+    border-radius: 2px 2px 0 0;
+}
+.transleti-tabs .nav-tab .dashicons {
+    font-size: 16px;
+    width: 16px;
+    height: 16px;
+    margin-right: 6px;
+    vertical-align: -2px;
+}
+
+/* =============================================
+   Form Card
+   ============================================= */
+.transleti-form-card {
+    background: var(--transleti-card-bg);
+    border-radius: 0 0 var(--transleti-radius) var(--transleti-radius);
+    box-shadow: var(--transleti-shadow);
+    padding: 32px;
+}
+
+/* =============================================
+   Section Headers
+   ============================================= */
+.transleti-section-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--transleti-text);
+    margin: 0 0 4px;
+    padding: 0;
+}
+.transleti-section-desc {
+    font-size: 13px;
+    color: var(--transleti-text-secondary);
+    margin: 0 0 20px;
+}
+.transleti-section-divider {
+    border: none;
+    border-top: 1px solid var(--transleti-border);
+    margin: 28px 0;
+}
+
+/* =============================================
+   Form Fields (overriding WP default .form-table)
+   ============================================= */
+.transleti-settings-wrap .form-table {
+    border-collapse: separate;
+    border-spacing: 0;
+    margin: 0;
+}
+.transleti-settings-wrap .form-table th {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--transleti-text);
+    padding: 14px 16px 14px 0;
+    width: 220px;
+    vertical-align: top;
+    line-height: 1.5;
+}
+.transleti-settings-wrap .form-table td {
+    padding: 14px 0;
+    vertical-align: top;
+}
+.transleti-settings-wrap .form-table tr {
+    border-bottom: 1px solid var(--transleti-border);
+}
+.transleti-settings-wrap .form-table tr:last-child {
+    border-bottom: none;
+}
+.transleti-settings-wrap .form-table td p.description {
+    font-size: 12px;
+    color: var(--transleti-text-muted);
+    margin: 6px 0 0;
+    line-height: 1.5;
+}
+
+/* Inputs */
+.transleti-settings-wrap input[type="text"],
+.transleti-settings-wrap input[type="url"],
+.transleti-settings-wrap input[type="number"],
+.transleti-settings-wrap select,
+.transleti-settings-wrap textarea {
+    border: 1px solid var(--transleti-border);
+    border-radius: var(--transleti-radius-sm);
+    padding: 8px 12px;
+    font-size: 13px;
+    transition: border-color var(--transleti-transition), box-shadow var(--transleti-transition);
+    width: 100%;
+    max-width: 400px;
+}
+.transleti-settings-wrap input:focus,
+.transleti-settings-wrap select:focus,
+.transleti-settings-wrap textarea:focus {
+    border-color: var(--transleti-primary);
+    box-shadow: 0 0 0 3px var(--transleti-primary-light);
+    outline: none;
+}
+.transleti-settings-wrap textarea {
+    max-width: 100%;
+}
+
+/* =============================================
+   Toggle Switch (replaces checkboxes)
+   ============================================= */
+.transleti-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+}
+.transleti-toggle input[type="checkbox"] {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+.transleti-toggle-track {
+    width: 40px;
+    height: 22px;
+    background: #cbd5e1;
+    border-radius: 11px;
+    position: relative;
+    transition: background var(--transleti-transition);
+    flex-shrink: 0;
+}
+.transleti-toggle-track::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform var(--transleti-transition);
+    box-shadow: 0 1px 3px rgba(0,0,0,.15);
+}
+.transleti-toggle input:checked + .transleti-toggle-track {
+    background: var(--transleti-primary);
+}
+.transleti-toggle input:checked + .transleti-toggle-track::after {
+    transform: translateX(18px);
+}
+.transleti-toggle input:focus-visible + .transleti-toggle-track {
+    box-shadow: 0 0 0 3px var(--transleti-primary-light);
+}
+.transleti-toggle-label {
+    font-size: 13px;
+    color: var(--transleti-text);
+    line-height: 1.4;
+}
+
+/* =============================================
+   Languages Table
+   ============================================= */
+.transleti-languages-table {
+    margin: 0;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid var(--transleti-border);
+    border-radius: var(--transleti-radius-sm);
+    overflow: hidden;
+    width: 100%;
+}
+.transleti-languages-table thead {
+    background: var(--transleti-bg);
+}
+.transleti-languages-table th {
+    padding: 10px 16px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .5px;
+    color: var(--transleti-text-secondary);
+    border-bottom: 1px solid var(--transleti-border);
+    text-align: left;
+}
+.transleti-languages-table td {
+    padding: 12px 16px;
+    font-size: 13px;
+    vertical-align: middle;
+    border-bottom: 1px solid var(--transleti-border);
+}
+.transleti-languages-table tbody tr:last-child td {
+    border-bottom: none;
+}
+.transleti-languages-table tbody tr:hover {
+    background: var(--transleti-bg);
+}
+.transleti-languages-table .transleti-native-name {
+    color: var(--transleti-text-muted);
+    margin-left: 4px;
+    font-size: 12px;
+}
+.transleti-languages-table .transleti-default-badge {
+    display: inline-block;
+    background: var(--transleti-primary);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 10px;
+    margin-left: 8px;
+    vertical-align: middle;
+    text-transform: uppercase;
+    letter-spacing: .3px;
+}
+.transleti-languages-table .transleti-default-lang {
+    background: var(--transleti-primary-light);
+}
+.transleti-languages-table input.small-text {
+    width: 70px;
+    padding: 5px 8px;
+    border: 1px solid var(--transleti-border);
+    border-radius: 6px;
+    font-size: 13px;
+    text-align: center;
+}
+.transleti-languages-table input.small-text:focus {
+    border-color: var(--transleti-primary);
+    box-shadow: 0 0 0 3px var(--transleti-primary-light);
+    outline: none;
+}
+
+/* Drag handle for row reordering */
+.transleti-languages-table .transleti-col-handle {
+    width: 32px;
+    padding: 10px 0;
+}
+.transleti-languages-table .transleti-drag-handle {
+    width: 32px;
+    padding: 12px 0;
+    text-align: center;
+    color: var(--transleti-text-muted);
+    cursor: grab;
+    user-select: none;
+}
+.transleti-languages-table .transleti-drag-handle:hover {
+    color: var(--transleti-primary);
+}
+.transleti-languages-table .transleti-drag-handle:active {
+    cursor: grabbing;
+}
+.transleti-languages-table .transleti-drag-handle .dashicons {
+    line-height: 1;
+    vertical-align: middle;
+}
+.transleti-sortable-placeholder {
+    background: var(--transleti-primary-light) !important;
+    outline: 1px dashed var(--transleti-primary);
+    outline-offset: -1px;
+}
+.transleti-sortable-placeholder td {
+    visibility: hidden;
+}
+.ui-sortable-helper {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    background: #fff;
+}
+
+/* =============================================
+   Add Language Section
+   ============================================= */
+.transleti-add-language {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-top: 20px;
+    padding: 16px;
+    background: var(--transleti-bg);
+    border-radius: var(--transleti-radius-sm);
+    border: 1px dashed var(--transleti-border);
+}
+.transleti-add-language select {
+    min-width: 300px;
+    flex: 1;
+}
+
+/* =============================================
+   Buttons
+   ============================================= */
+.transleti-settings-wrap .button {
+    border-radius: var(--transleti-radius-sm) !important;
+    font-weight: 500 !important;
+    padding: 6px 16px !important;
+    height: auto !important;
+    line-height: 1.5 !important;
+    transition: all var(--transleti-transition) !important;
+}
+.transleti-settings-wrap .button-primary {
+    background: #2271b1 !important;
+    border-color: #2271b1 !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+}
+.transleti-settings-wrap .button-primary:hover {
+    background: #135e96 !important;
+    border-color: #135e96 !important;
+}
+.transleti-settings-wrap .button-primary:focus {
+    box-shadow: 0 0 0 3px #f0f6fc !important;
+}
+.transleti-remove-lang {
+    color: var(--transleti-danger) !important;
+    border-color: var(--transleti-danger) !important;
+}
+.transleti-remove-lang:hover {
+    background: #fef2f2 !important;
+    color: var(--transleti-danger) !important;
+}
+
+/* Submit button */
+.transleti-settings-wrap .submit {
+    margin-top: 24px;
+    padding-top: 20px;
+    border-top: 1px solid var(--transleti-border);
+}
+.transleti-settings-wrap .submit .button-primary {
+    padding: 8px 28px !important;
+    font-size: 14px !important;
+}
+
+/* =============================================
+   Test Connection
+   ============================================= */
+.transleti-test-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+#transleti-test-result {
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+#transleti-test-result.success {
+    color: var(--transleti-success);
+}
+#transleti-test-result.error {
+    color: var(--transleti-danger);
+}
+
+/* =============================================
+   Cron Status
+   ============================================= */
+#transleti-cron-status {
+    font-size: 13px;
+    line-height: 1.5;
+    border-radius: var(--transleti-radius-sm);
+    border: 1px solid var(--transleti-border);
+}
+.transleti-cron-connected {
+    background: #ecfdf5 !important;
+    border-color: #a7f3d0 !important;
+}
+.transleti-cron-disconnected {
+    background: #fef2f2 !important;
+    border-color: #fecaca !important;
+}
+
+/* =============================================
+   Spinner Animation
+   ============================================= */
+@keyframes transleti-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+.transleti-spin {
+    animation: transleti-spin 1s linear infinite;
+}
+
+/* =============================================
+   Info Card (for tips / notes)
+   ============================================= */
+.transleti-info {
+    display: flex;
+    gap: 10px;
+    padding: 12px 16px;
+    background: var(--transleti-primary-light);
+    border-radius: var(--transleti-radius-sm);
+    font-size: 13px;
+    color: var(--transleti-primary-dark);
+    line-height: 1.5;
+    margin: 12px 0 0;
+}
+.transleti-info .dashicons {
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+
+/* =============================================
+   Responsive
+   ============================================= */
+@media (max-width: 1024px) {
+    body.wp-admin .wrap.transleti-settings-wrap,
+    body .wrap.transleti-settings-wrap,
+    .wrap.transleti-settings-wrap,
+    .transleti-settings-wrap {
+        margin: 16px 12px !important;
+        max-width: none !important;
+    }
+}
+@media (max-width: 782px) {
+    body.wp-admin .wrap.transleti-settings-wrap,
+    body .wrap.transleti-settings-wrap,
+    .wrap.transleti-settings-wrap,
+    .transleti-settings-wrap {
+        margin: 10px 6px !important;
+        max-width: none !important;
+        overflow-x: hidden;   /* safety net: any overflowing child gets clipped instead of pushing layout */
+    }
+    /* Make sure inner cards never overshoot the wrap. */
+    .transleti-settings-wrap .transleti-header,
+    .transleti-settings-wrap .transleti-tabs,
+    .transleti-settings-wrap .transleti-form-card,
+    .transleti-settings-wrap .transleti-content-area {
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+    /* Tabs wrap to multiple rows instead of scrolling — easier to discover on touch. */
+    .transleti-tabs {
+        padding: 0 8px !important;
+        flex-wrap: wrap;
+    }
+    .transleti-tabs .nav-tab {
+        padding: 10px 12px !important;
+        font-size: 12px;
+        line-height: 1.2;
+    }
+    /* Hide icons on tablets/mobile to save horizontal space for the tabs. */
+    .transleti-tabs .nav-tab .dashicons {
+        display: none;
+    }
+    .transleti-tabs .nav-tab-active::after {
+        left: 12px;
+        right: 12px;
+        bottom: 0;
+    }
+    .transleti-header {
+        padding: 18px 18px;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+    }
+    .transleti-header-icon { width: 44px; height: 44px; }
+    .transleti-header-icon img { width: 32px; height: 32px; }
+    .transleti-header h1 { font-size: 18px; }
+
+    .transleti-form-card {
+        padding: 18px 16px;
+    }
+
+    /* Stack form-table rows like cards on mobile. */
+    .transleti-settings-wrap .form-table th {
+        width: 100%;
+        display: block;
+        padding: 12px 0 4px;
+    }
+    .transleti-settings-wrap .form-table td {
+        display: block;
+        padding: 0 0 12px;
+    }
+    .transleti-settings-wrap input[type="text"],
+    .transleti-settings-wrap input[type="url"],
+    .transleti-settings-wrap input[type="number"],
+    .transleti-settings-wrap select,
+    .transleti-settings-wrap textarea {
+        max-width: 100%;
+    }
+
+    .transleti-add-language {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .transleti-add-language select {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+    }
+    .transleti-add-language .button {
+        width: 100%;
+        justify-content: center;
+    }
+
+    /* Languages table → wrap in horizontal scroll on mobile (likely overflow culprit). */
+    .transleti-settings-wrap .transleti-languages-table-wrap,
+    .transleti-settings-wrap table.transleti-languages-table {
+        display: block;
+        overflow-x: auto;
+        max-width: 100%;
+    }
+    .transleti-languages-table {
+        font-size: 12px;
+    }
+    .transleti-languages-table th,
+    .transleti-languages-table td {
+        padding: 10px 8px;
+        white-space: nowrap;
+    }
+    .transleti-languages-table .transleti-native-name {
+        display: none;
+    }
+    .transleti-languages-table input.small-text {
+        width: 60px;
+    }
+    .transleti-languages-table .button {
+        padding: 4px 8px !important;
+        font-size: 11px !important;
+    }
+
+    /* Translation Process table → horizontal scroll instead of stacking. */
+    .transleti-settings-wrap table.widefat.transleti-process-table {
+        display: block;
+        overflow-x: auto;
+        white-space: nowrap;
+    }
+
+    .transleti-test-row {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+}
+@media (max-width: 480px) {
+    body.wp-admin .wrap.transleti-settings-wrap,
+    body .wrap.transleti-settings-wrap,
+    .wrap.transleti-settings-wrap,
+    .transleti-settings-wrap {
+        margin: 8px 0 !important;   /* edge-to-edge on narrow phones */
+    }
+    .transleti-header { padding: 14px; }
+    .transleti-form-card { padding: 14px 12px; }
+    .transleti-tabs .nav-tab { padding: 10px 8px !important; font-size: 11px; }
+}
+
+/* =============================================
+   Progress Bar (Translation Process tab)
+   ============================================= */
+.transleti-progress-bar {
+    position: relative;
+    height: 22px;
+    background: #646970;
+    border-radius: 11px;
+    overflow: hidden;
+    width: 100%;
+    min-width: 160px;
+    display: block;
+}
+.transleti-progress-fill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    background: linear-gradient(90deg, var(--transleti-primary) 0%, var(--transleti-primary) 100%);
+    border-radius: 11px;
+    transition: width .5s ease;
+}
+.transleti-progress-label {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 11px;
+    font-weight: 600;
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.45);
+    line-height: 1;
+}
+
+/* =============================================
+   Status Badges
+   ============================================= */
+.transleti-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .3px;
+    vertical-align: baseline;
+}
+.transleti-status-idle {
+    background: var(--transleti-bg);
+    color: var(--transleti-text-secondary);
+    border: 1px solid var(--transleti-border);
+}
+.transleti-status-running {
+    background: #dbeafe;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+}
+.transleti-status-complete {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
+}
+.transleti-status-error {
+    background: #fef2f2;
+    color: #dc2626;
+    border: 1px solid #fecaca;
+}
+.transleti-status-running::before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background: #1d4ed8;
+    border-radius: 50%;
+    animation: transleti-pulse 1.5s ease-in-out infinite;
+}
+
+/* =============================================
+   Icon Alignment
+   ============================================= */
+.transleti-icon {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    font-size: 14px;
+    line-height: 1;
+    margin-right: 4px;
+}
+
+/* Table cell vertical alignment - use baseline for better text alignment */
+.transleti-settings-wrap table.widefat td,
+.transleti-settings-wrap table:not(.widefat) td {
+    vertical-align: baseline;
+    line-height: 1.4;
+    padding: 12px 16px;
+}
+
+/* Translation Process table: rows have a progress bar + numeric cells with
+   icons. Force middle alignment so the bar, the ⚙/✓ icons and the numbers
+   sit on the same visual line regardless of the Language column's two rows. */
+.transleti-settings-wrap table.widefat.transleti-process-table td {
+    vertical-align: middle;
+    white-space: nowrap;
+}
+.transleti-settings-wrap table.widefat.transleti-process-table td .transleti-icon {
+    vertical-align: middle;
+}
+.transleti-settings-wrap table.widefat.transleti-process-table td small {
+    display: block;
+    margin-top: 2px;
+}
+
+/* Inline hint next to the status pill (e.g. "Running continuously..."). */
+.transleti-status-hint {
+    margin-left: 10px;
+    font-size: 12px;
+    color: var(--transleti-text-secondary);
+    vertical-align: middle;
+}
+
+.transleti-settings-wrap table:not(.widefat) th {
+    padding: 12px 16px;
+    text-align: left;
+    font-weight: 600;
+    background: var(--transleti-bg);
+    border-bottom: 1px solid var(--transleti-border);
+}
+
+.transleti-settings-wrap table:not(.widefat) tr {
+    border-bottom: 1px solid var(--transleti-border);
+}
+
+.transleti-settings-wrap table:not(.widefat) tr:last-child {
+    border-bottom: none;
+}
+
+@keyframes transleti-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: .5; transform: scale(1.2); }
+}
+
+/* =============================================
+   Notice styles
+   ============================================= */
+.transleti-notice {
+    padding: 14px 18px;
+    border-radius: var(--transleti-radius-sm);
+    margin: 16px 0;
+}
+.transleti-notice-info {
+    background: #dbeafe;
+    border: 1px solid #bfdbfe;
+    color: #1e40af;
+}
+.transleti-notice-info strong {
+    color: #1e3a8a;
+}
+.transleti-notice p {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+/* =============================================
+   Images Tab — Responsive Cards
+   ============================================= */
+.transleti-images-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 16px;
+}
+.transleti-image-card {
+    background: var(--transleti-card-bg);
+    border: 1px solid var(--transleti-border);
+    border-radius: var(--transleti-radius-sm);
+    padding: 14px;
+    box-shadow: var(--transleti-shadow);
+}
+.transleti-image-card-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--transleti-border);
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+}
+.transleti-image-preview {
+    max-width: 80px;
+    max-height: 60px;
+    border: 1px solid var(--transleti-border);
+    border-radius: 4px;
+    flex: 0 0 auto;
+    background: #f6f7f7;
+}
+.transleti-image-preview.transleti-image-broken {
+    opacity: .35;
+    filter: grayscale(1);
+}
+.transleti-image-url {
+    flex: 1 1 240px;
+    min-width: 0;
+    word-break: break-all;
+    font-size: 12px;
+    background: var(--transleti-bg);
+    padding: 6px 10px;
+    border-radius: 4px;
+    color: var(--transleti-text-secondary);
+}
+.transleti-image-delete-btn {
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+.transleti-image-langs {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+}
+.transleti-image-lang {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+.transleti-image-lang label {
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--transleti-text-secondary);
+}
+.transleti-image-lang .transleti-image-input-row {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+}
+.transleti-image-lang .transleti-image-url-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12px;
+}
+.transleti-image-lang .transleti-image-pick-btn {
+    flex: 0 0 auto;
+    padding: 0 8px;
+}
+.transleti-image-lang .transleti-image-pick-btn .dashicons {
+    line-height: 1.4;
+    margin-top: -4px;
+}
+.transleti-image-lang .transleti-image-current {
+    margin-top: 4px;
+    max-width: 60px;
+    max-height: 40px;
+    border: 1px solid var(--transleti-border);
+    border-radius: 3px;
+}

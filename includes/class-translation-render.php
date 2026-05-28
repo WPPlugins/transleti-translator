@@ -1,0 +1,724 @@
+<?php
+
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+/**
+ * Core translation engine — output buffer, HTML parsing, string replacement.
+ */
+class Transleti_Translation_Render {
+
+    private array $settings;
+    private ?Transleti_Query $query = null;
+    private ?Transleti_Machine_Translator $mt = null;
+    private ?Transleti_Url_Converter $url_converter = null;
+
+    public function __construct( array $settings ) {
+        $this->settings = $settings;
+    }
+
+    /**
+     * Start the output buffer to capture and translate the page.
+     * Hooked to 'template_redirect' at priority 0.
+     */
+    public function start_output_buffer(): void {
+        global $transleti_current_language;
+
+        if ( is_admin() || $this->is_editor_frame() ) {
+            return;
+        }
+
+        // Detect language from URL
+        $this->get_url_converter()->detect_language();
+
+        // On default language without editor: minimal processing (just link handling)
+        if ( $transleti_current_language === $this->settings['default_language'] ) {
+            return;
+        }
+
+        // Safety: skip if memory already above 80% of limit
+        $limit = $this->get_memory_limit_bytes();
+        if ( $limit > 0 && memory_get_usage( true ) > $limit * 0.8 ) {
+            return;
+        }
+
+        mb_http_output( 'UTF-8' );
+        // Gate for gettext wrapping: only emit <transleti-gettext> markers when we
+        // know this buffer will strip them before sending the response. The
+        // gettext-manager reads this global.
+        $GLOBALS['transleti_output_buffer_started'] = true;
+        // Open a callback-based output buffer that wraps the entire response.
+        // The matching close lives in the shutdown function below; ob_end_flush
+        // triggers translate_page() with the full buffered output and ships the
+        // mutated HTML to the client.
+        $start_level = ob_get_level();
+        ob_start( [ $this, 'translate_page' ] );
+        register_shutdown_function( static function () use ( $start_level ) {
+            while ( ob_get_level() > $start_level ) {
+                ob_end_flush();
+            }
+        } );
+    }
+
+    /**
+     * Start the output buffer for admin-ajax.php responses that originated on
+     * a translated frontend page (HivePress live search, WC mini-cart, comment
+     * replies, infinite scroll, etc.).
+     *
+     * The target language is taken from the HTTP Referer — if the visitor is
+     * browsing `/es/foo/`, their AJAX requests should come back in Spanish.
+     * translate_page() already handles both JSON payloads (array_walk_recursive)
+     * and HTML fragments (DOMDocument), so we reuse it as the buffer callback.
+     *
+     * Hooked to 'init' at priority 0 in the AJAX branch of Transleti_Core.
+     */
+    public function start_ajax_output_buffer(): void {
+        global $transleti_current_language;
+
+        if ( ! wp_doing_ajax() ) {
+            return;
+        }
+
+        $referer = isset( $_SERVER['HTTP_REFERER'] )
+            ? esc_url_raw( wp_unslash( $_SERVER['HTTP_REFERER'] ) )
+            : '';
+        if ( $referer === '' ) {
+            return;
+        }
+
+        // Skip AJAX fired from the WP admin UI — those responses go to admin
+        // screens, which we never translate.
+        if ( strpos( $referer, '/wp-admin/' ) !== false ) {
+            return;
+        }
+
+        // Skip Stripe / payment-gateway AJAX responses. They contain payment
+        // intent IDs, client secrets and short alphanumeric tokens that the
+        // recursive JSON walker would happily try to translate, and any
+        // re-encoding cycle risks corrupting the values the JS payment SDK
+        // expects byte-for-byte.
+        // Read-only check on the WC AJAX action name; no state change. WC's own
+        // AJAX endpoint already enforces its own nonce on the actual request.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $wc_action = isset( $_GET['wc-ajax'] ) ? sanitize_text_field( wp_unslash( $_GET['wc-ajax'] ) ) : '';
+        if ( $wc_action !== '' && (
+            str_contains( $wc_action, 'stripe' )
+            || str_contains( $wc_action, 'payment_intent' )
+            || str_contains( $wc_action, 'paypal' )
+            || str_contains( $wc_action, 'klarna' )
+            || str_contains( $wc_action, 'apple_pay' )
+            || str_contains( $wc_action, 'google_pay' )
+        ) ) {
+            return;
+        }
+
+        $lang = $this->get_url_converter()->get_lang_from_url_string( $referer );
+        if ( empty( $lang ) || $lang === $this->settings['default_language'] ) {
+            return;
+        }
+
+        // Don't risk breaking the AJAX response if we're already tight on RAM.
+        $limit = $this->get_memory_limit_bytes();
+        if ( $limit > 0 && memory_get_usage( true ) > $limit * 0.8 ) {
+            return;
+        }
+
+        $transleti_current_language = $lang;
+        mb_http_output( 'UTF-8' );
+        $GLOBALS['transleti_output_buffer_started'] = true;
+        // Same callback-based pattern as start_output_buffer(); the matching
+        // close lives in the shutdown function below and triggers translate_page()
+        // on the buffered AJAX response.
+        $start_level = ob_get_level();
+        ob_start( [ $this, 'translate_page' ] );
+        register_shutdown_function( static function () use ( $start_level ) {
+            while ( ob_get_level() > $start_level ) {
+                ob_end_flush();
+            }
+        } );
+    }
+
+    /**
+     * Translate the entire page HTML.
+     * Called as output buffer callback.
+     */
+    public function translate_page( string $output ): string {
+        global $transleti_current_language;
+
+        if ( empty( $output ) || empty( $transleti_current_language ) || $transleti_current_language === $this->settings['default_language'] ) {
+            return $output;
+        }
+
+        // Safety: abort if memory is above 70% of limit (DOM parsing is memory-intensive)
+        $limit = $this->get_memory_limit_bytes();
+        if ( $limit > 0 && memory_get_usage( true ) > $limit * 0.7 ) {
+            return $output;
+        }
+
+        // Skip sitemaps, REST API responses outside our filter, xmlrpc
+        $url_converter = $this->get_url_converter();
+        $current_url   = $url_converter->cur_page_url( false );
+        if ( strpos( $current_url, 'xmlrpc.php' ) !== false ) {
+            return $output;
+        }
+
+        // Handle JSON responses: wrappers can't survive a JSON serialisation
+        // cycle (no DOM pipeline for JSON), so resolve them inline on string
+        // values before decoding.
+        $json = json_decode( $output, true );
+        if ( $json !== null && $json !== $output ) {
+            $gettext_json = Transleti_Core::get_instance()->get_component( 'gettext_manager' );
+            if ( is_array( $json ) ) {
+                array_walk_recursive( $json, function ( &$value ) use ( $gettext_json ) {
+                    if ( is_string( $value ) ) {
+                        if ( $gettext_json && strpos( $value, 'transleti-gettext' ) !== false ) {
+                            $value = $gettext_json->process_gettext_in_html( $value );
+                        }
+                        if ( ! empty( trim( $value ) ) && $this->looks_like_text( $value ) ) {
+                            $translated = $this->translate_string( $value );
+                            if ( $translated !== null ) {
+                                $value = $translated;
+                            }
+                        }
+                    }
+                } );
+            }
+            return wp_json_encode( $json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+        }
+
+        // Resolve gettext wrappers BEFORE DOM parse. Some plugins emit
+        // wrappers inside HTML attribute values with mixed escaping (GDPR
+        // Cookie uses htmlspecialchars with ENT_NOQUOTES, so `<` becomes
+        // `&lt;` but `"` stays raw). DOMDocument sees the raw inner quote,
+        // closes the attribute early, and mangles the wrapper's base64
+        // payload into lowercased fake attributes — irreversible after the
+        // fact. Running the resolver first cleans them while they're still
+        // identifiable.
+        $gettext = Transleti_Core::get_instance()->get_component( 'gettext_manager' );
+        if ( $gettext && strpos( $output, 'transleti-gettext' ) !== false ) {
+            $output = $gettext->process_gettext_in_html( $output );
+        }
+
+        // Parse HTML with DOMDocument
+        $dom = $this->parse_html( $output );
+        if ( $dom === null ) {
+            return $output;
+        }
+
+        $xpath = new DOMXPath( $dom );
+
+        // Collect translatable strings and their DOM references
+        $translatable = [];
+        $nodes_map    = [];
+
+        // 1. Text nodes (excluding script, style, textarea, code, pre)
+        $this->extract_text_nodes( $xpath, $translatable, $nodes_map );
+
+        // 2. Translatable attributes (alt, title, placeholder, content of meta)
+        $this->extract_attribute_nodes( $xpath, $translatable, $nodes_map );
+
+        // 3. Page title
+        $this->extract_page_title( $xpath, $translatable, $nodes_map );
+
+        if ( empty( $translatable ) ) {
+            return $output;
+        }
+
+        // Get/create translations
+        $translated = $this->process_strings( $translatable, $transleti_current_language );
+
+        // Check if we're in editor preview mode
+        $is_preview = Transleti_Translation_Editor::is_preview_mode();
+
+        // Replace strings in DOM
+        foreach ( $nodes_map as $i => $node_info ) {
+            $translation = $translated[ $i ] ?? null;
+
+            if ( $node_info['type'] === 'text' ) {
+                // In preview mode, wrap text nodes' parent with translate-id
+                if ( $is_preview ) {
+                    $parent = $node_info['node']->parentNode;
+                    if ( $parent && $parent->nodeType === XML_ELEMENT_NODE ) {
+                        $tid = Transleti_Translation_Editor::next_translate_id();
+                        $parent->setAttribute( 'data-transleti-translate-id', $tid );
+                        $parent->setAttribute( 'data-transleti-node-group', 'text' );
+                    }
+                }
+                if ( $translation !== null ) {
+                    $node_info['node']->nodeValue = str_replace(
+                        $translatable[ $i ],
+                        $translation,
+                        $node_info['node']->nodeValue
+                    );
+                }
+            } elseif ( $node_info['type'] === 'attribute' ) {
+                if ( $is_preview ) {
+                    $tid = Transleti_Translation_Editor::next_translate_id();
+                    $node_info['node']->setAttribute( 'data-transleti-translate-id-' . $node_info['attr'], $tid );
+                    $node_info['node']->setAttribute( 'data-transleti-node-group', $this->get_node_group( $node_info['attr'] ) );
+                }
+                if ( $translation !== null ) {
+                    $node_info['node']->setAttribute(
+                        $node_info['attr'],
+                        str_replace( $translatable[ $i ], $translation, $node_info['node']->getAttribute( $node_info['attr'] ) )
+                    );
+                }
+            } elseif ( $node_info['type'] === 'title' ) {
+                if ( $is_preview ) {
+                    $node_info['node']->setAttribute( 'data-transleti-translate-id', Transleti_Translation_Editor::next_translate_id() );
+                    $node_info['node']->setAttribute( 'data-transleti-node-group', 'meta' );
+                }
+                if ( $translation !== null ) {
+                    $node_info['node']->nodeValue = $translation;
+                }
+            }
+        }
+
+        // Handle links — add language prefix
+        if ( $this->settings['force_language_to_links'] === 'yes' ) {
+            $this->force_language_to_links( $dom, $xpath );
+        }
+
+        // Image translation — swap <img src>, srcset, <source>, etc. with
+        // localized replacements stored by the admin. Runs after text/attr
+        // substitution so altered alt/title text doesn't interfere.
+        if ( class_exists( 'Transleti_Image_Translation' ) ) {
+            Transleti_Image_Translation::get_instance()->process_dom( $xpath, $transleti_current_language );
+        }
+
+        // Save back to HTML
+        $translated_html = $this->save_html( $dom );
+
+        if ( empty( $translated_html ) ) {
+            return $output;
+        }
+
+        // Process gettext wrapper tags (post-DOM pass — catches anything
+        // introduced by render, e.g. meta tags rewritten from JSON sources).
+        if ( $gettext ) {
+            $translated_html = $gettext->process_gettext_in_html( $translated_html );
+        }
+
+        // The iframe preview script (translate-dom-changes.js) is enqueued
+        // via wp_enqueue_scripts in Transleti_Translation_Editor::enqueue_preview_script(),
+        // so it is rendered through WordPress' standard script pipeline.
+
+        return $translated_html;
+    }
+
+    /**
+     * Process translatable strings — CACHE-ONLY lookup. Never calls LibreTranslate
+     * at request time: blocking the render on translation is catastrophic for SEO
+     * (bot timeouts) and latency under queue load. Unknown strings fall back to
+     * the original; they'll be discovered and translated by the batch cron.
+     * The SEO gate (class-seo-gate.php) ensures untranslated singular pages
+     * return 503 instead of being served with English fallbacks.
+     *
+     * We still register unknown strings in the dictionary (status=NOT_TRANSLATED)
+     * so the batch can see them — but no HTTP to LT from a page render.
+     *
+     * @return array Translations indexed by position (missing entries = no cache hit)
+     */
+    public function process_strings( array $strings, string $lang_code ): array {
+        $query = $this->get_query();
+
+        $query->ensure_table( $lang_code );
+
+        $dictionary = $query->get_existing_translations( array_values( $strings ), $lang_code );
+
+        $translated  = [];
+        $new_strings = [];
+
+        foreach ( $strings as $i => $string ) {
+            if ( isset( $dictionary[ $string ] ) && ! empty( $dictionary[ $string ]->translated ) ) {
+                $translated[ $i ] = $dictionary[ $string ]->translated;
+            } else {
+                $new_strings[ $i ] = $string;
+            }
+        }
+
+        // Register unknown strings so the batch will translate them later.
+        // Dedupe: a string that appears N times on one page must only be inserted
+        // once. Also check against ANY existing row (not just NOT_TRANSLATED) to
+        // avoid re-inserting strings that were already registered or translated.
+        if ( ! empty( $new_strings ) ) {
+            $unique_originals = array_values( array_unique( $new_strings ) );
+            $existing         = $query->get_string_ids( $unique_originals, $lang_code );
+            $update_entries   = [];
+            foreach ( $unique_originals as $string ) {
+                if ( ! isset( $existing[ $string ] ) ) {
+                    $update_entries[] = [
+                        'id'          => null,
+                        'original'    => $string,
+                        'translated'  => '',
+                        'status'      => Transleti_Query::NOT_TRANSLATED,
+                        'original_id' => null,
+                    ];
+                }
+            }
+            if ( ! empty( $update_entries ) ) {
+                $query->insert_or_update_translations( $update_entries, $lang_code );
+            }
+        }
+
+        return $translated;
+    }
+
+    /**
+     * Parse HTML string into DOMDocument.
+     */
+    private function parse_html( string $html ): ?DOMDocument {
+        if ( strlen( $html ) < 10 ) {
+            return null;
+        }
+
+        $dom = new DOMDocument();
+
+        // Suppress warnings for malformed HTML
+        $prev = libxml_use_internal_errors( true );
+
+        // Wrap in proper encoding declaration
+        $wrapped = '<?xml encoding="UTF-8">' . $html;
+        $dom->loadHTML( $wrapped, LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD | LIBXML_NOERROR | LIBXML_NOWARNING );
+
+        // Remove the xml declaration node
+        foreach ( $dom->childNodes as $item ) {
+            if ( $item->nodeType === XML_PI_NODE ) {
+                $dom->removeChild( $item );
+                break;
+            }
+        }
+
+        libxml_clear_errors();
+        libxml_use_internal_errors( $prev );
+
+        return $dom;
+    }
+
+    /**
+     * Save DOMDocument back to HTML string.
+     */
+    private function save_html( DOMDocument $dom ): string {
+        $html = $dom->saveHTML();
+
+        // DOMDocument's saveHTML encodes every non-ASCII character (· → &middot;,
+        // é → &eacute;, …) as a named HTML entity everywhere in the document —
+        // including inside <style> and <script> blocks, where the browser does
+        // NOT decode HTML entities. WordPress's separator block ships
+        // `content:"···"` in its inline CSS; after our DOM round-trip that
+        // becomes `content:"&middot;&middot;&middot;"`, which CSS renders as
+        // literal text (and with letter-spacing:2em, splits into "& m i d d o t ;").
+        // Decode entities back to UTF-8 inside script/style blocks only.
+        $html = preg_replace_callback(
+            '#(<(?:style|script)\b[^>]*>)(.*?)(</(?:style|script)>)#is',
+            static function ( array $m ): string {
+                return $m[1] . html_entity_decode( $m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) . $m[3];
+            },
+            $html
+        );
+
+        return $html;
+    }
+
+    /**
+     * Extract translatable text nodes from the DOM.
+     */
+    private function extract_text_nodes( DOMXPath $xpath, array &$translatable, array &$nodes_map ): void {
+        // Get all text nodes, excluding those inside script/style/textarea/code/pre
+        $text_nodes = $xpath->query(
+            '//text()[normalize-space(.) != ""]' .
+            '[not(ancestor::script)]' .
+            '[not(ancestor::style)]' .
+            '[not(ancestor::textarea)]' .
+            '[not(ancestor::code)]' .
+            '[not(ancestor::pre)]' .
+            '[not(ancestor::transleti-gettext)]' .
+            '[not(ancestor::*[@data-no-translation])]'
+        );
+
+        if ( $text_nodes === false ) {
+            return;
+        }
+
+        foreach ( $text_nodes as $node ) {
+            $text = trim( $node->nodeValue );
+
+            if ( $this->is_translatable_string( $text ) ) {
+                $i = count( $translatable );
+                $translatable[ $i ] = $text;
+                $nodes_map[ $i ]    = [ 'node' => $node, 'type' => 'text' ];
+            }
+        }
+    }
+
+    /**
+     * Extract translatable attributes from DOM elements.
+     */
+    private function extract_attribute_nodes( DOMXPath $xpath, array &$translatable, array &$nodes_map ): void {
+        $attr_queries = [
+            [ 'query' => '//*[@alt]',         'attr' => 'alt' ],
+            [ 'query' => '//*[@title]',       'attr' => 'title' ],
+            [ 'query' => '//input[@placeholder]',  'attr' => 'placeholder' ],
+            [ 'query' => '//textarea[@placeholder]', 'attr' => 'placeholder' ],
+            [ 'query' => '//input[@value][@type="submit"]', 'attr' => 'value' ],
+            [ 'query' => '//input[@value][@type="button"]', 'attr' => 'value' ],
+            [ 'query' => '//meta[@name="description"]', 'attr' => 'content' ],
+            [ 'query' => '//meta[@property="og:title"]', 'attr' => 'content' ],
+            [ 'query' => '//meta[@property="og:description"]', 'attr' => 'content' ],
+            [ 'query' => '//meta[@property="og:site_name"]', 'attr' => 'content' ],
+            [ 'query' => '//meta[@name="twitter:title"]', 'attr' => 'content' ],
+            [ 'query' => '//meta[@name="twitter:description"]', 'attr' => 'content' ],
+        ];
+
+        foreach ( $attr_queries as $aq ) {
+            $nodes = $xpath->query( $aq['query'] );
+            if ( $nodes === false ) {
+                continue;
+            }
+
+            foreach ( $nodes as $node ) {
+                // Skip nodes with data-no-translation
+                if ( $node->hasAttribute( 'data-no-translation' ) ) {
+                    continue;
+                }
+
+                $value = trim( $node->getAttribute( $aq['attr'] ) );
+
+                // Skip attribute values that still contain gettext wrapper remnants
+                // (raw or escaped). They'll be cleaned up by the post-DOM gettext pass.
+                if ( strpos( $value, 'transleti-gettext' ) !== false ) {
+                    continue;
+                }
+
+                if ( $this->is_translatable_string( $value ) ) {
+                    $i = count( $translatable );
+                    $translatable[ $i ] = $value;
+                    $nodes_map[ $i ]    = [ 'node' => $node, 'type' => 'attribute', 'attr' => $aq['attr'] ];
+                }
+            }
+        }
+    }
+
+    /**
+     * Extract the page title.
+     */
+    private function extract_page_title( DOMXPath $xpath, array &$translatable, array &$nodes_map ): void {
+        $title_nodes = $xpath->query( '//title' );
+        if ( $title_nodes === false || $title_nodes->length === 0 ) {
+            return;
+        }
+
+        $title_node = $title_nodes->item( 0 );
+        $text       = trim( $title_node->nodeValue );
+
+        if ( $this->is_translatable_string( $text ) ) {
+            $i = count( $translatable );
+            $translatable[ $i ] = $text;
+            $nodes_map[ $i ]    = [ 'node' => $title_node, 'type' => 'title' ];
+        }
+    }
+
+    /**
+     * Force language prefix on all internal links.
+     */
+    private function force_language_to_links( DOMDocument $dom, DOMXPath $xpath ): void {
+        global $transleti_current_language;
+
+        $url_converter = $this->get_url_converter();
+        $abs_home      = $url_converter->get_abs_home();
+
+        // Process <a href>
+        $links = $xpath->query( '//a[@href]' );
+        if ( $links !== false ) {
+            foreach ( $links as $link ) {
+                $href = $link->getAttribute( 'href' );
+                if ( empty( $href ) || $href === '#' || strpos( $href, 'javascript:' ) === 0 || strpos( $href, 'mailto:' ) === 0 || strpos( $href, 'tel:' ) === 0 ) {
+                    continue;
+                }
+
+                // Skip external links
+                if ( $url_converter->is_external_link( $href ) ) {
+                    continue;
+                }
+
+                // Skip file URLs
+                if ( $url_converter->url_is_file( $href ) ) {
+                    continue;
+                }
+
+                // Skip admin links
+                if ( strpos( $href, '/wp-admin' ) !== false || strpos( $href, '/wp-login' ) !== false ) {
+                    continue;
+                }
+
+                // Skip if already has language prefix
+                $lang_in_url = $url_converter->get_lang_from_url_string( $href );
+                if ( $lang_in_url !== null ) {
+                    continue;
+                }
+
+                // Add language prefix
+                $new_href = $url_converter->get_url_for_language( $transleti_current_language, $href );
+                $link->setAttribute( 'href', $new_href );
+            }
+        }
+
+        // Process <form action>
+        $forms = $xpath->query( '//form[@action]' );
+        if ( $forms !== false ) {
+            foreach ( $forms as $form ) {
+                $action = $form->getAttribute( 'action' );
+                if ( empty( $action ) || $url_converter->is_external_link( $action ) ) {
+                    continue;
+                }
+
+                $lang_in_url = $url_converter->get_lang_from_url_string( $action );
+                if ( $lang_in_url === null ) {
+                    $form->setAttribute( 'action', $url_converter->get_url_for_language( $transleti_current_language, $action ) );
+                }
+
+                // Add hidden input with language
+                $hidden = $dom->createElement( 'input' );
+                $hidden->setAttribute( 'type', 'hidden' );
+                $hidden->setAttribute( 'name', 'transleti-form-language' );
+                $hidden->setAttribute( 'value', $url_converter->get_url_slug( $transleti_current_language ) );
+                $form->appendChild( $hidden );
+            }
+        }
+    }
+
+    /**
+     * Check if a string should be translated.
+     */
+    private function is_translatable_string( string $text ): bool {
+        if ( empty( $text ) || strlen( $text ) < 2 ) {
+            return false;
+        }
+
+        // Reject our own wrappers in any form (raw, escaped, or LT-corrupted
+        // `<` → `■`). Without this, extracted wrapper HTML gets sent to LT,
+        // LT mangles the tag, and the corruption is stored in the dictionary.
+        if ( strpos( $text, 'transleti-gettext' ) !== false ) {
+            return false;
+        }
+
+        // Skip pure numbers
+        if ( is_numeric( $text ) ) {
+            return false;
+        }
+
+        // Skip percentages
+        if ( preg_match( '/^\d+%$/', $text ) ) {
+            return false;
+        }
+
+        // Skip URLs
+        if ( filter_var( $text, FILTER_VALIDATE_URL ) !== false ) {
+            return false;
+        }
+
+        // Skip content that looks like code/JSON
+        if ( preg_match( '/^[\{\[\(]/', $text ) && preg_match( '/[\}\]\)]$/', $text ) ) {
+            return false;
+        }
+
+        // Must contain at least one letter
+        if ( ! preg_match( '/[a-zA-Z\x{00C0}-\x{024F}\x{0400}-\x{04FF}\x{0600}-\x{06FF}\x{3000}-\x{9FFF}\x{AC00}-\x{D7AF}]/u', $text ) ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Quick check if a value looks like displayable text.
+     */
+    private function looks_like_text( string $value ): bool {
+        return preg_match( '/[a-zA-Z]/', $value ) === 1 && strlen( $value ) > 1;
+    }
+
+    /**
+     * Check if a string looks like a URL.
+     */
+    private function is_url( string $string ): bool {
+        return filter_var( $string, FILTER_VALIDATE_URL ) !== false;
+    }
+
+    /**
+     * Translate a single string via the DB (no MT fallback).
+     */
+    private function translate_string( string $text ): ?string {
+        global $transleti_current_language;
+        $query = $this->get_query();
+        $dict  = $query->get_existing_translations( [ $text ], $transleti_current_language );
+        return $dict[ $text ]->translated ?? null;
+    }
+
+    /**
+     * Check if we're inside the translation editor frame.
+     */
+    private function is_editor_frame(): bool {
+        // Read-only mode flag for the editor iframe; capability + nonce are
+        // enforced by Transleti_Translation_Editor::maybe_load_editor() before this
+        // is reached.
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended
+        if ( ! isset( $_REQUEST['transleti-edit'] ) ) {
+            return false;
+        }
+        return sanitize_text_field( wp_unslash( $_REQUEST['transleti-edit'] ) ) === 'true';
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
+    }
+
+    /**
+     * Get the node group classification for an attribute.
+     */
+    private function get_node_group( string $attr ): string {
+        return match ( $attr ) {
+            'alt'         => 'images',
+            'content'     => 'meta',
+            'placeholder' => 'input',
+            'value'       => 'input',
+            default       => 'text',
+        };
+    }
+
+    /**
+     * Get PHP memory limit in bytes.
+     */
+    private function get_memory_limit_bytes(): int {
+        $limit = ini_get( 'memory_limit' );
+        if ( $limit === '-1' ) {
+            return 0; // unlimited
+        }
+        $value = (int) $limit;
+        $unit  = strtolower( substr( $limit, -1 ) );
+        return match ( $unit ) {
+            'g' => $value * 1024 * 1024 * 1024,
+            'm' => $value * 1024 * 1024,
+            'k' => $value * 1024,
+            default => $value,
+        };
+    }
+
+    private function get_query(): Transleti_Query {
+        if ( ! $this->query ) {
+            $this->query = Transleti_Core::get_instance()->get_component( 'query' );
+        }
+        return $this->query;
+    }
+
+    private function get_mt(): Transleti_Machine_Translator {
+        if ( ! $this->mt ) {
+            $this->mt = Transleti_Core::get_instance()->get_component( 'machine_translator' );
+        }
+        return $this->mt;
+    }
+
+    private function get_url_converter(): Transleti_Url_Converter {
+        if ( ! $this->url_converter ) {
+            $this->url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
+        }
+        return $this->url_converter;
+    }
+}

@@ -1,0 +1,881 @@
+# Copyright (C) 2026 Transleti
+# This file is distributed under the GPL v2 or later.
+msgid ""
+msgstr ""
+"Project-Id-Version: Transleti Translator 1.1.1\n"
+"Report-Msgid-Bugs-To: https://transleti.com\n"
+"POT-Creation-Date: 2026-04-29 21:49+0000\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"X-Domain: transleti-translator\n"
+
+#: includes/class-settings.php:889
+msgid "-- Select a language --"
+msgstr ""
+
+#: includes/class-settings.php:994
+msgid "A floating button that lets visitors switch languages from any page."
+msgstr ""
+
+#: includes/class-settings.php:940
+msgid "API Key"
+msgstr ""
+
+#: includes/class-settings.php:623
+msgid "API key active"
+msgstr ""
+
+#: includes/class-api-client.php:75
+msgid "API key is valid for this domain."
+msgstr ""
+
+#: includes/class-settings.php:640
+msgid "API key not active"
+msgstr ""
+
+#: includes/class-api-client.php:41
+msgid "API key not configured."
+msgstr ""
+
+#: includes/class-settings.php:837
+msgid "Actions"
+msgstr ""
+
+#: includes/class-api-client.php:121
+msgid "Activated successfully."
+msgstr ""
+
+#: includes/class-api-client.php:126
+msgid "Activation failed."
+msgstr ""
+
+#: includes/class-settings.php:828
+msgid "Active Languages"
+msgstr ""
+
+#: includes/class-settings.php:886
+#: includes/class-settings.php:904
+msgid "Add Language"
+msgstr ""
+
+#: includes/class-string-manager.php:136
+msgid "Add at least one secondary language on the Languages tab to start reviewing translations."
+msgstr ""
+
+#: includes/class-settings.php:74
+msgid "Add at least one translation language under the Languages tab to enable image translation."
+msgstr ""
+
+#: includes/class-settings.php:766
+msgid "Add hreflang alternate tags to &lt;head&gt;"
+msgstr ""
+
+#: includes/class-settings.php:748
+msgid "Add language prefix to all internal links"
+msgstr ""
+
+#: includes/class-settings.php:738
+msgid "Adds the language slug to URLs even for the default language (e.g. example.com/en/page)."
+msgstr ""
+
+#: includes/class-settings.php:786
+msgid "Advanced"
+msgstr ""
+
+#: includes/class-string-manager.php:197
+msgid "All strings"
+msgstr ""
+
+#: includes/class-string-manager.php:75
+msgid "Are you sure?"
+msgstr ""
+
+#: partials/translation-editor.php:82
+msgid "Auto"
+msgstr ""
+
+#: includes/class-translation-editor.php:110
+msgid "Auto-translate"
+msgstr ""
+
+#: includes/class-string-manager.php:271
+msgid "Auto-translate selected"
+msgstr ""
+
+#: partials/translation-editor.php:81
+msgid "Auto-translate with LibreTranslate"
+msgstr ""
+
+#: includes/class-string-manager.php:184
+msgid "Auto-translation is still running in the background — new strings may keep appearing as pages are crawled. Progress is capped below 100% until the crawl completes."
+msgstr ""
+
+#: includes/class-settings.php:1063
+msgid "Automatically adds a language switcher to your navigation menus."
+msgstr ""
+
+#: includes/class-settings.php:925
+msgid "Automatically translate new strings"
+msgstr ""
+
+#: includes/class-settings.php:1182
+msgid "Batch Translation Status"
+msgstr ""
+
+#: includes/class-settings.php:1024
+msgid "Blue"
+msgstr ""
+
+#: includes/class-settings.php:1012
+msgid "Bottom Left"
+msgstr ""
+
+#: includes/class-settings.php:1011
+msgid "Bottom Right"
+msgstr ""
+
+#: includes/class-translation-editor.php:115
+msgid "Browse as:"
+msgstr ""
+
+#: includes/class-settings.php:790
+msgid "Browser language detection"
+msgstr ""
+
+#: includes/class-settings.php:119
+msgid "Choose from media library"
+msgstr ""
+
+#: includes/class-settings.php:165
+msgid "Choose translated image"
+msgstr ""
+
+#: includes/class-translation-editor.php:108
+#: partials/translation-editor.php:89
+msgid "Click on any text in the preview to translate it."
+msgstr ""
+
+#: includes/class-translation-editor.php:111
+#: partials/translation-editor.php:23
+msgid "Close Editor"
+msgstr ""
+
+#: includes/class-settings.php:643
+msgid "Code:"
+msgstr ""
+
+#: includes/class-settings.php:232
+msgid "Collecting and sending…"
+msgstr ""
+
+#: includes/class-settings.php:1019
+msgid "Color Scheme"
+msgstr ""
+
+#: includes/class-settings.php:1120
+msgid "Complete"
+msgstr ""
+
+#: includes/class-settings.php:916
+msgid "Configure the LibreTranslate server for automatic translation."
+msgstr ""
+
+#: includes/class-settings.php:712
+msgid "Configure the default language and URL structure for your site."
+msgstr ""
+
+#: includes/class-settings.php:956
+msgid "Connection"
+msgstr ""
+
+#: includes/class-settings.php:972
+msgid "Control which content should not be translated."
+msgstr ""
+
+#: includes/class-batch-translator.php:1820
+msgid "Could not determine ISO code for language: %s"
+msgstr ""
+
+#: includes/class-settings.php:1022
+msgid "Dark"
+msgstr ""
+
+#: includes/class-settings.php:852
+msgid "Default"
+msgstr ""
+
+#: includes/class-settings.php:716
+msgid "Default Language"
+msgstr ""
+
+#: includes/class-settings.php:732
+msgid "Default language subdirectory"
+msgstr ""
+
+#: includes/class-settings.php:198
+msgid "Describe the issue"
+msgstr ""
+
+#: includes/class-core.php:251
+msgid "Diagnostic report sent successfully. Our team will review it."
+msgstr ""
+
+#: includes/class-translation-editor.php:105
+#: partials/translation-editor.php:79
+msgid "Discard"
+msgstr ""
+
+#: includes/class-settings.php:1031
+msgid "Display Style"
+msgstr ""
+
+#: includes/class-settings.php:976
+msgid "Do Not Translate"
+msgstr ""
+
+#: includes/class-settings.php:625
+msgid "Domain"
+msgstr ""
+
+#: includes/class-settings.php:644
+msgid "Domain:"
+msgstr ""
+
+#: includes/class-settings.php:875
+msgid "Empty"
+msgstr ""
+
+#: includes/class-settings.php:808
+msgid "Enable Transleti cron service"
+msgstr ""
+
+#: partials/translation-editor.php:70
+msgid "Enter translation..."
+msgstr ""
+
+#: includes/class-settings.php:944
+msgid "Enter your Transleti API key"
+msgstr ""
+
+#: includes/class-settings.php:1121
+#: includes/class-string-manager.php:74
+msgid "Error"
+msgstr ""
+
+#: includes/class-batch-translator.php:100
+msgid "Every Minute"
+msgstr ""
+
+#: includes/class-settings.php:630
+msgid "Expires"
+msgstr ""
+
+#: includes/class-string-manager.php:213
+msgid "Export CSV"
+msgstr ""
+
+#: includes/class-settings.php:801
+msgid "External Cron Service"
+msgstr ""
+
+#: includes/class-string-manager.php:207
+msgid "Filter"
+msgstr ""
+
+#: includes/class-settings.php:1096
+msgid "Flags only"
+msgstr ""
+
+#: includes/class-settings.php:1084
+msgid "Flags with full names"
+msgstr ""
+
+#: includes/class-settings.php:1087
+msgid "Flags with short names"
+msgstr ""
+
+#: includes/class-settings.php:993
+msgid "Floating Language Switcher"
+msgstr ""
+
+#: includes/class-settings.php:998
+msgid "Floating Switcher"
+msgstr ""
+
+#: includes/class-settings.php:743
+msgid "Force language in links"
+msgstr ""
+
+#: includes/class-settings.php:1090
+msgid "Full names only"
+msgstr ""
+
+#: includes/class-core.php:258
+msgid "Gateway returned HTTP %d"
+msgstr ""
+
+#: includes/class-settings.php:502
+msgid "General"
+msgstr ""
+
+#: includes/class-settings.php:948
+msgid "Get your API key at %s"
+msgstr ""
+
+#: partials/translation-editor.php:35
+msgid "Go"
+msgstr ""
+
+#: includes/class-settings.php:1026
+msgid "Green"
+msgstr ""
+
+#: includes/class-settings.php:767
+msgid "Helps search engines serve the correct language version of your pages."
+msgstr ""
+
+#: includes/class-settings.php:761
+msgid "Hreflang tags"
+msgstr ""
+
+#: includes/class-string-manager.php:255
+#: includes/class-settings.php:1136
+msgid "Human"
+msgstr ""
+
+#: includes/class-string-manager.php:201
+#: includes/class-settings.php:1170
+msgid "Human reviewed"
+msgstr ""
+
+#: includes/class-settings.php:1118
+msgid "Idle"
+msgstr ""
+
+#: includes/class-settings.php:207
+msgid "If a particular page is broken, paste its URL here. Transleti will include its content/structure (Elementor widgets or Gutenberg blocks) in the report."
+msgstr ""
+
+#: includes/class-settings.php:55
+msgid "Image Translation"
+msgstr ""
+
+#: includes/class-settings.php:69
+msgid "Image entry removed."
+msgstr ""
+
+#: includes/class-settings.php:65
+msgid "Image translations saved."
+msgstr ""
+
+#: includes/class-settings.php:532
+msgid "Images"
+msgstr ""
+
+#: includes/class-settings.php:204
+msgid "Inspect a specific post (optional)"
+msgstr ""
+
+#: includes/class-batch-translator.php:1831
+msgid "Invalid language identifier."
+msgstr ""
+
+#: partials/translation-editor.php:90
+msgid "Keyboard shortcuts: Ctrl+S to save, Ctrl+Alt+Arrow to navigate strings."
+msgstr ""
+
+#: includes/class-settings.php:834
+#: includes/class-settings.php:1132
+msgid "Language"
+msgstr ""
+
+#: includes/class-batch-translator.php:1902
+msgid "Language %1$s (%2$s) emptied: %3$d dictionary, %4$d gettext, %5$d hashes, %6$d transients. OPcache/WP cache flushed. Translation will restart automatically."
+msgstr ""
+
+#: includes/class-settings.php:517
+msgid "Language Switcher"
+msgstr ""
+
+#: includes/class-batch-translator.php:1807
+msgid "Language is required."
+msgstr ""
+
+#: includes/class-settings.php:507
+msgid "Languages"
+msgstr ""
+
+#: includes/class-settings.php:1221
+msgid "Last run"
+msgstr ""
+
+#: includes/class-settings.php:1023
+msgid "Light"
+msgstr ""
+
+#: includes/class-string-manager.php:256
+#: includes/class-settings.php:1135
+msgid "Machine"
+msgstr ""
+
+#: includes/class-settings.php:512
+#: includes/class-settings.php:920
+msgid "Machine Translation"
+msgstr ""
+
+#: includes/class-string-manager.php:200
+#: includes/class-settings.php:1163
+msgid "Machine translated"
+msgstr ""
+
+#: includes/class-settings.php:829
+msgid "Manage the languages available on your site. The default language is your original content language."
+msgstr ""
+
+#: includes/class-settings.php:649
+msgid "Manage your subscription at %s."
+msgstr ""
+
+#: includes/class-settings.php:1068
+msgid "Menu Style"
+msgstr ""
+
+#: includes/class-settings.php:1126
+msgid "Monitor the translation progress of your content across different languages."
+msgstr ""
+
+#: includes/class-settings.php:1061
+msgid "Navigation Menu"
+msgstr ""
+
+#: includes/class-settings.php:263
+msgid "Network error."
+msgstr ""
+
+#: includes/class-string-manager.php:257
+msgid "New"
+msgstr ""
+
+#: includes/class-settings.php:60
+msgid "New images are auto-discovered as visitors browse translated pages. Pick a replacement from the media library or paste a URL — leave empty to keep the original image for that language."
+msgstr ""
+
+#: includes/class-translation-editor.php:112
+#: partials/translation-editor.php:47
+msgid "Next"
+msgstr ""
+
+#: includes/class-api-client.php:101
+msgid "No API key to activate."
+msgstr ""
+
+#: includes/class-settings.php:79
+msgid "No images discovered yet. Browse a translated page on the front-end and the images on it will appear here."
+msgstr ""
+
+#: includes/class-string-manager.php:231
+msgid "No strings found."
+msgstr ""
+
+#: includes/class-translation-editor.php:109
+msgid "No translatable strings found on this page."
+msgstr ""
+
+#: includes/class-settings.php:1144
+msgid "No translation data available yet. Visit your website to start translating content."
+msgstr ""
+
+#: includes/class-settings.php:604
+msgid "Not configured"
+msgstr ""
+
+#: includes/class-batch-translator.php:1941
+msgid "Not registered"
+msgstr ""
+
+#: includes/class-settings.php:979
+msgid "One word or phrase per line"
+msgstr ""
+
+#: includes/class-settings.php:681
+msgid "Open settings"
+msgstr ""
+
+#: includes/class-settings.php:757
+msgid "Optimize your multilingual site for search engines."
+msgstr ""
+
+#: includes/class-translation-editor.php:106
+#: includes/class-string-manager.php:223
+#: partials/translation-editor.php:57
+msgid "Original"
+msgstr ""
+
+#: includes/class-settings.php:92
+msgid "Original image"
+msgstr ""
+
+#: includes/class-settings.php:810
+msgid "Pings wp-cron.php every minute to ensure translations run on time."
+msgstr ""
+
+#: includes/class-settings.php:1008
+msgid "Position"
+msgstr ""
+
+#: includes/class-settings.php:206
+msgid "Post URL or ID, e.g. https://example.com/my-page or 1234"
+msgstr ""
+
+#: includes/class-settings.php:1202
+msgid "Posts to translate"
+msgstr ""
+
+#: includes/class-settings.php:1206
+msgid "Posts translated"
+msgstr ""
+
+#: includes/class-settings.php:91
+msgid "Preview"
+msgstr ""
+
+#: includes/class-translation-editor.php:113
+#: partials/translation-editor.php:45
+msgid "Previous"
+msgstr ""
+
+#: includes/class-settings.php:1133
+msgid "Progress"
+msgstr ""
+
+#: includes/class-string-manager.php:178
+msgid "Progress: %s%%"
+msgstr ""
+
+#: includes/class-settings.php:836
+msgid "Published"
+msgstr ""
+
+#: includes/class-settings.php:1025
+msgid "Red"
+msgstr ""
+
+#: includes/class-settings.php:795
+msgid "Redirect visitors to their browser language"
+msgstr ""
+
+#: includes/class-settings.php:608
+msgid "Register a domain and get a key at %s."
+msgstr ""
+
+#: includes/class-settings.php:872
+msgid "Remove"
+msgstr ""
+
+#: includes/class-settings.php:131
+msgid "Remove this image entry"
+msgstr ""
+
+#: includes/class-settings.php:57
+msgid "Replace images on translated pages with localized versions. Useful for logos with embedded text, screenshots, infographics, or any image whose content is language-specific."
+msgstr ""
+
+#: includes/class-string-manager.php:131
+msgid "Review and edit every translated string. Changes here are saved as \"Human reviewed\" and will not be overwritten by auto-translation."
+msgstr ""
+
+#: includes/class-settings.php:1119
+msgid "Running"
+msgstr ""
+
+#: includes/class-settings.php:1196
+msgid "Running continuously in the background."
+msgstr ""
+
+#: includes/class-settings.php:756
+msgid "SEO & URLs"
+msgstr ""
+
+#: includes/class-translation-editor.php:102
+#: includes/class-string-manager.php:246
+#: partials/translation-editor.php:76
+msgid "Save"
+msgstr ""
+
+#: includes/class-settings.php:586
+msgid "Save Changes"
+msgstr ""
+
+#: includes/class-settings.php:143
+msgid "Save image translations"
+msgstr ""
+
+#: includes/class-string-manager.php:73
+msgid "Saved"
+msgstr ""
+
+#: includes/class-translation-editor.php:104
+msgid "Saved!"
+msgstr ""
+
+#: includes/class-string-manager.php:72
+#: includes/class-translation-editor.php:103
+msgid "Saving..."
+msgstr ""
+
+#: includes/class-string-manager.php:205
+msgid "Search..."
+msgstr ""
+
+#: includes/class-batch-translator.php:1797
+msgid "Security check failed."
+msgstr ""
+
+#: includes/class-language-switcher.php:89
+msgid "Select language"
+msgstr ""
+
+#: includes/class-string-manager.php:76
+msgid "Select strings to auto-translate."
+msgstr ""
+
+#: includes/class-settings.php:215
+msgid "Send Diagnostic Report"
+msgstr ""
+
+#: includes/class-settings.php:190
+msgid "Send a diagnostic report to Transleti support. This helps us identify and fix translation issues on your site (theme/plugin conflicts, Elementor/Gutenberg parsing, missing translations, etc.)."
+msgstr ""
+
+#: includes/class-settings.php:627
+msgid "Server"
+msgstr ""
+
+#: includes/class-settings.php:931
+msgid "Server URL"
+msgstr ""
+
+#: includes/class-core.php:212
+#: partials/translation-editor.php:96
+msgid "Settings"
+msgstr ""
+
+#: includes/class-settings.php:1093
+msgid "Short names only"
+msgstr ""
+
+#: includes/class-settings.php:1040
+msgid "Shortcode"
+msgstr ""
+
+#: includes/class-settings.php:1052
+msgid "Shortcode Style"
+msgstr ""
+
+#: includes/class-settings.php:1003
+msgid "Show floating language selector on frontend"
+msgstr ""
+
+#: includes/class-settings.php:711
+msgid "Site Language"
+msgstr ""
+
+#: includes/class-settings.php:835
+msgid "Slug"
+msgstr ""
+
+#: includes/class-settings.php:1215
+msgid "Started at"
+msgstr ""
+
+#: includes/class-settings.php:1185
+#: includes/class-string-manager.php:225
+msgid "Status"
+msgstr ""
+
+#: includes/class-translation-editor.php:114
+msgid "String List"
+msgstr ""
+
+#: includes/class-settings.php:1210
+msgid "Strings translated"
+msgstr ""
+
+#: includes/class-settings.php:188
+#: includes/class-settings.php:537
+msgid "Support"
+msgstr ""
+
+#: includes/class-settings.php:961
+msgid "Test Connection"
+msgstr ""
+
+#: includes/class-settings.php:728
+msgid "The original language of your site content."
+msgstr ""
+
+#: includes/class-settings.php:193
+msgid "The report includes: WP/PHP version, theme, active plugins, your Transleti settings (no secrets), translation counts, LibreTranslate connectivity test and the last lines of debug.log filtered to Transleti/LibreTranslate. No post content or visitor data is sent unless you provide a post URL/ID below."
+msgstr ""
+
+#: includes/class-settings.php:1014
+msgid "Top Left"
+msgstr ""
+
+#: includes/class-settings.php:1013
+msgid "Top Right"
+msgstr ""
+
+#: includes/class-settings.php:1137
+msgid "Total Strings"
+msgstr ""
+
+#: includes/class-string-manager.php:160
+msgid "Total: %d"
+msgstr ""
+
+#: includes/class-translation-editor.php:132
+msgid "Translate Page"
+msgstr ""
+
+#: includes/class-settings.php:772
+msgid "Translate URL slugs"
+msgstr ""
+
+#: includes/class-settings.php:777
+msgid "Translate post and page slugs"
+msgstr ""
+
+#: includes/class-settings.php:1134
+#: includes/class-string-manager.php:198
+msgid "Translated"
+msgstr ""
+
+#: includes/class-settings.php:778
+msgid "Translated slugs improve SEO (e.g. /es/contacto/ instead of /es/contact/)."
+msgstr ""
+
+#: includes/class-string-manager.php:166
+msgid "Translated: %d"
+msgstr ""
+
+#: partials/translation-editor.php:28
+msgid "Translating to:"
+msgstr ""
+
+#: includes/class-translation-editor.php:107
+#: includes/class-string-manager.php:224
+#: partials/translation-editor.php:66
+msgid "Translation"
+msgstr ""
+
+#: includes/class-settings.php:915
+msgid "Translation Engine"
+msgstr ""
+
+#: includes/class-settings.php:522
+#: includes/class-settings.php:1124
+msgid "Translation Process"
+msgstr ""
+
+#: includes/class-settings.php:971
+msgid "Translation Rules"
+msgstr ""
+
+#: includes/class-settings.php:527
+#: includes/class-string-manager.php:129
+msgid "Translations"
+msgstr ""
+
+#: includes/class-settings.php:548
+msgid "Translations module not available."
+msgstr ""
+
+#: includes/class-user-roles.php:54
+msgid "Translator"
+msgstr ""
+
+#: includes/class-settings.php:26
+msgid "Transleti"
+msgstr ""
+
+#: includes/class-settings.php:25
+msgid "Transleti Translator"
+msgstr ""
+
+#: partials/translation-editor.php:10
+msgid "Transleti Translator Editor"
+msgstr ""
+
+#: includes/class-settings.php:677
+msgid "Transleti Translator:"
+msgstr ""
+
+#: includes/class-settings.php:936
+msgid "URL of the LibreTranslate server."
+msgstr ""
+
+#: includes/class-settings.php:118
+msgid "URL or pick from library"
+msgstr ""
+
+#: includes/class-core.php:221
+msgid "Unauthorized"
+msgstr ""
+
+#: includes/class-image-translation.php:378
+#: includes/class-image-translation.php:410
+msgid "Unauthorized."
+msgstr ""
+
+#: includes/class-string-manager.php:199
+msgid "Untranslated"
+msgstr ""
+
+#: includes/class-string-manager.php:172
+msgid "Untranslated: %d"
+msgstr ""
+
+#: includes/class-settings.php:737
+msgid "Use /en/ prefix for default language"
+msgstr ""
+
+#: includes/class-settings.php:1042
+msgid "Use the shortcode to place a language switcher anywhere in your content."
+msgstr ""
+
+#: includes/class-settings.php:166
+msgid "Use this image"
+msgstr ""
+
+#: includes/class-settings.php:796
+msgid "Uses Accept-Language header. A cookie prevents redirect loops (24h expiry)."
+msgstr ""
+
+#: includes/class-api-client.php:86
+msgid "Validation failed."
+msgstr ""
+
+#: includes/class-settings.php:200
+msgid "What are you experiencing? Which page or language is affected?"
+msgstr ""
+
+#: includes/class-settings.php:926
+msgid "When enabled, new strings detected on page load will be translated via LibreTranslate."
+msgstr ""
+
+#: includes/class-settings.php:981
+msgid "Words or phrases to keep untranslated. One per line, case-sensitive. Longer phrases first."
+msgstr ""
+
+#: includes/class-batch-translator.php:1801
+msgid "You do not have permission to do this."
+msgstr ""
+
+#: partials/translation-editor.php:42
+msgid "— Select a string —"
+msgstr ""
+

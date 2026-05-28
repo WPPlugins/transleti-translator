@@ -1,0 +1,534 @@
+<?php
+
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+/**
+ * Database operations for translation tables.
+ */
+class Transleti_Query {
+
+    const NOT_TRANSLATED    = 0;
+    const MACHINE_TRANSLATED = 1;
+    const HUMAN_REVIEWED    = 2;
+    const LT_FAILED         = 3;
+
+    const BLOCK_REGULAR     = 0;
+    const BLOCK_ACTIVE      = 1;
+    const BLOCK_DEPRECATED  = 2;
+
+    private \wpdb $db;
+    private array $settings;
+
+    public function __construct( array $settings ) {
+        global $wpdb;
+        $this->db       = $wpdb;
+        $this->settings = $settings;
+    }
+
+    /**
+     * Get the dictionary table name for a language.
+     * Always normalizes to ISO code (e.g. 'es_ES' → 'es', 'fr_FR' → 'fr').
+     */
+    public function get_table_name( string $lang_code ): string {
+        return $this->db->prefix . 'transleti_dictionary_' . $this->normalize_lang_code( $lang_code );
+    }
+
+    /**
+     * Get the gettext table name for a language.
+     */
+    public function get_gettext_table_name( string $lang_code ): string {
+        return $this->db->prefix . 'transleti_gettext_' . $this->normalize_lang_code( $lang_code );
+    }
+
+    /**
+     * Normalize language code to storage key for table names.
+     * Uses get_storage_key() so regional variants (es_AR, pt_BR) get their
+     * own table rather than colliding with the base language (es, pt).
+     */
+    private function normalize_lang_code( string $lang_code ): string {
+        // Already short (2-3 chars) — assume it's already a storage key
+        if ( strlen( $lang_code ) <= 3 ) {
+            return sanitize_key( $lang_code );
+        }
+        // Get storage key from languages component (distinguishes es_AR from es_ES)
+        $languages = Transleti_Core::get_instance()->get_component( 'languages' );
+        if ( $languages ) {
+            return sanitize_key( $languages->get_storage_key( $lang_code ) );
+        }
+        // Fallback: first 2 chars lowercase
+        return sanitize_key( substr( $lang_code, 0, 2 ) );
+    }
+
+    /**
+     * Check and create dictionary table if not exists.
+     */
+    public function ensure_table( string $lang_code ): void {
+        $table_name = $this->get_table_name( $lang_code );
+        if ( $this->db->get_var( "SHOW TABLES LIKE '$table_name'" ) !== $table_name ) {
+            Transleti_Activator::create_dictionary_table( $lang_code );
+        }
+    }
+
+    /**
+     * Get existing translations for an array of original strings.
+     *
+     * @return array<string, object> Keyed by original string. Each value has ->translated, ->status, ->id
+     */
+    public function get_existing_translations( array $strings, string $lang_code ): array {
+        if ( empty( $strings ) || $lang_code === $this->settings['default_language'] ) {
+            return [];
+        }
+
+        $table = $this->get_table_name( $lang_code );
+
+        $placeholders = [];
+        $values       = [];
+        foreach ( $strings as $string ) {
+            $placeholders[] = '%s';
+            $values[]       = $string;
+        }
+
+        $query = "SELECT original, id, translated, status FROM `{$table}` WHERE status != %d AND translated <> '' AND original IN (" . implode( ', ', $placeholders ) . ')';
+
+        array_unshift( $values, self::NOT_TRANSLATED );
+
+        $prepared = $this->db->prepare( $query, $values );
+        $results  = $this->db->get_results( $prepared, OBJECT_K );
+
+        return is_array( $results ) ? $results : [];
+    }
+
+    /**
+     * Get string IDs for preview mode.
+     *
+     * @return array<string, object> Keyed by original string. Each value has ->id
+     */
+    public function get_string_ids( array $strings, string $lang_code ): array {
+        if ( empty( $strings ) ) {
+            return [];
+        }
+
+        $table = $this->get_table_name( $lang_code );
+
+        $placeholders = [];
+        $values       = [];
+        foreach ( $strings as $string ) {
+            $placeholders[] = '%s';
+            $values[]       = $string;
+        }
+
+        $query    = "SELECT original, id FROM `{$table}` WHERE original IN (" . implode( ', ', $placeholders ) . ')';
+        $prepared = $this->db->prepare( $query, $values );
+        $results  = $this->db->get_results( $prepared, OBJECT_K );
+
+        return is_array( $results ) ? $results : [];
+    }
+
+    /**
+     * Get untranslated strings (strings already in DB but without translation).
+     *
+     * @return array<string, object> Keyed by original. Each has ->id
+     */
+    public function get_untranslated_strings( array $strings, string $lang_code ): array {
+        if ( empty( $strings ) ) {
+            return [];
+        }
+
+        $table = $this->get_table_name( $lang_code );
+
+        $placeholders = [];
+        $values       = [];
+        foreach ( $strings as $string ) {
+            $placeholders[] = '%s';
+            $values[]       = $string;
+        }
+
+        $query    = "SELECT original, id FROM `{$table}` WHERE status = " . self::NOT_TRANSLATED . " AND original IN (" . implode( ', ', $placeholders ) . ')';
+        $prepared = $this->db->prepare( $query, $values );
+        $results  = $this->db->get_results( $prepared, OBJECT_K );
+
+        return is_array( $results ) ? $results : [];
+    }
+
+    /**
+     * Fetch the next batch of dictionary rows that have been registered by the
+     * render-time output buffer but not yet translated. These are strings the
+     * buffer discovered in the DOM (page <title>, widget text, footer text,
+     * cookie banner labels, etc.) that crawling $post->post_content does not
+     * cover — they only exist in the rendered HTML.
+     *
+     * @return array Rows with id, original.
+     */
+    public function get_pending_dict_rows( string $lang_code, int $limit = 10 ): array {
+        $table = $this->get_table_name( $lang_code );
+        $limit = max( 1, (int) $limit );
+
+        $query = "SELECT id, original FROM `{$table}` WHERE status = " . self::NOT_TRANSLATED
+            . " AND (translated = '' OR translated IS NULL) ORDER BY id ASC LIMIT {$limit}";
+
+        $results = $this->db->get_results( $query );
+        return is_array( $results ) ? $results : [];
+    }
+
+    /**
+     * Insert new strings into dictionary.
+     * Handles both new inserts and updates for existing untranslated entries.
+     * Skips update if the existing row has status = HUMAN_REVIEWED to preserve
+     * manually fixed translations from being overwritten by bad LibreTranslate output.
+     *
+     * @param array $update_strings Array of ['id'=>?, 'original'=>?, 'translated'=>?, 'status'=>?, 'original_id'=>?]
+     */
+    public function insert_or_update_translations( array $update_strings, string $lang_code ): void {
+        if ( empty( $update_strings ) ) {
+            return;
+        }
+
+        $table = $this->get_table_name( $lang_code );
+
+        foreach ( $update_strings as $entry ) {
+            if ( ! empty( $entry['id'] ) ) {
+                // Skip update if existing row was human-reviewed to protect
+                // manually fixed translations (e.g. WooCommerce endpoint labels
+                // that LibreTranslate consistently mangles like "Log out" -> "A ver").
+                $existing = $this->db->get_row(
+                    $this->db->prepare( "SELECT status FROM `{$table}` WHERE id = %d", $entry['id'] )
+                );
+                if ( $existing && (int) $existing->status === self::HUMAN_REVIEWED ) {
+                    continue;
+                }
+
+                // Update existing
+                $this->db->update(
+                    $table,
+                    [
+                        'translated'  => $entry['translated'],
+                        'status'      => $entry['status'],
+                        'original_id' => $entry['original_id'] ?? null,
+                    ],
+                    [ 'id' => $entry['id'] ],
+                    [ '%s', '%d', '%d' ],
+                    [ '%d' ]
+                );
+            } else {
+                // Insert new
+                $this->db->insert(
+                    $table,
+                    [
+                        'original'    => $entry['original'],
+                        'translated'  => $entry['translated'],
+                        'status'      => $entry['status'],
+                        'original_id' => $entry['original_id'] ?? null,
+                    ],
+                    [ '%s', '%s', '%d', '%d' ]
+                );
+            }
+        }
+    }
+
+    /**
+     * Update a single translation.
+     */
+    public function update_translation( int $id, string $translated, int $status, string $lang_code ): bool {
+        $table = $this->get_table_name( $lang_code );
+        $result = $this->db->update(
+            $table,
+            [ 'translated' => $translated, 'status' => $status ],
+            [ 'id' => $id ],
+            [ '%s', '%d' ],
+            [ '%d' ]
+        );
+        return $result !== false;
+    }
+
+    /**
+     * Sync original strings table — insert new originals and return IDs.
+     *
+     * @return array<string, object> Keyed by original string, value has ->id
+     */
+    public function original_strings_sync( array $new_strings ): array {
+        if ( empty( $new_strings ) ) {
+            return [];
+        }
+
+        $originals_table = $this->db->prefix . 'transleti_original_strings';
+
+        // Prepare strings for SQL
+        $prepared_strings = [];
+        foreach ( $new_strings as $string ) {
+            $prepared_strings[] = $this->db->prepare( '%s', $string );
+        }
+
+        // Find existing
+        $existing = $this->db->get_results(
+            "SELECT id, original FROM `{$originals_table}` WHERE BINARY original IN (" . implode( ',', $prepared_strings ) . ')',
+            OBJECT_K
+        );
+
+        $existing_originals = is_array( $existing ) ? array_keys( $existing ) : [];
+        $to_insert = array_diff( $new_strings, $existing_originals );
+
+        // Insert missing
+        if ( ! empty( $to_insert ) ) {
+            $insert_values = [];
+            foreach ( $to_insert as $string ) {
+                $insert_values[] = $this->db->prepare( '(%s)', $string );
+            }
+            $this->db->query( "INSERT INTO `{$originals_table}` (original) VALUES " . implode( ',', $insert_values ) );
+        }
+
+        // Return all IDs
+        return $this->db->get_results(
+            "SELECT id, original FROM `{$originals_table}` WHERE BINARY original IN (" . implode( ',', $prepared_strings ) . ')',
+            OBJECT_K
+        ) ?: [];
+    }
+
+    /**
+     * Get all active translation blocks for a language.
+     */
+    public function get_all_translation_blocks( string $lang_code ): array {
+        $table = $this->get_table_name( $lang_code );
+
+        $cache_key = 'transleti_blocks_' . md5( $lang_code );
+        $cached    = wp_cache_get( $cache_key, 'tlt' );
+        if ( $cached !== false ) {
+            return $cached;
+        }
+
+        $results = $this->db->get_results(
+            "SELECT id, original, translated, status, block_type FROM `{$table}` WHERE block_type = " . self::BLOCK_ACTIVE,
+            OBJECT_K
+        );
+
+        $results = is_array( $results ) ? $results : [];
+        wp_cache_set( $cache_key, $results, 'tlt' );
+
+        return $results;
+    }
+
+    // --- Gettext operations ---
+
+    /**
+     * Get existing gettext translations for specific strings.
+     *
+     * @return array<string, object> Keyed by original
+     */
+    public function get_gettext_translations( array $strings, string $lang_code ): array {
+        if ( empty( $strings ) || $lang_code === $this->settings['default_language'] ) {
+            return [];
+        }
+
+        $table = $this->get_gettext_table_name( $lang_code );
+
+        if ( $this->db->get_var( "SHOW TABLES LIKE '$table'" ) !== $table ) {
+            return [];
+        }
+
+        $placeholders = [];
+        $values       = [];
+        foreach ( $strings as $string ) {
+            $placeholders[] = '%s';
+            $values[]       = $string;
+        }
+
+        $query    = "SELECT original, id, translated, domain, status FROM `{$table}` WHERE status != " . self::NOT_TRANSLATED . " AND translated <> '' AND original IN (" . implode( ', ', $placeholders ) . ')';
+        $prepared = $this->db->prepare( $query, $values );
+        $results  = $this->db->get_results( $prepared, OBJECT_K );
+
+        return is_array( $results ) ? $results : [];
+    }
+
+    /**
+     * Get ALL gettext translations for a language.
+     *
+     * @return array<string, object> Keyed by original
+     */
+    public function get_all_gettext_translations( string $lang_code ): array {
+        if ( $lang_code === $this->settings['default_language'] ) {
+            return [];
+        }
+
+        $table = $this->get_gettext_table_name( $lang_code );
+
+        if ( $this->db->get_var( "SHOW TABLES LIKE '$table'" ) !== $table ) {
+            return [];
+        }
+
+        $results = $this->db->get_results(
+            "SELECT original, id, translated, domain, status FROM `{$table}` WHERE status != " . self::NOT_TRANSLATED . " AND translated <> ''",
+            OBJECT_K
+        );
+
+        return is_array( $results ) ? $results : [];
+    }
+
+    /**
+     * Return a set of md5(original|domain) keys for every gettext row that
+     * already exists in this language's table (any status). Used to avoid
+     * repeatedly re-registering the same unknown strings.
+     *
+     * @return array<string, true>
+     */
+    public function get_known_gettext_keys( string $lang_code ): array {
+        if ( $lang_code === $this->settings['default_language'] ) {
+            return [];
+        }
+
+        $table = $this->get_gettext_table_name( $lang_code );
+        if ( $this->db->get_var( "SHOW TABLES LIKE '$table'" ) !== $table ) {
+            return [];
+        }
+
+        $rows = $this->db->get_results( "SELECT original, domain FROM `{$table}`" );
+        $keys = [];
+        if ( is_array( $rows ) ) {
+            foreach ( $rows as $row ) {
+                $keys[ md5( $row->original . '|' . ( $row->domain ?? '' ) ) ] = true;
+            }
+        }
+        return $keys;
+    }
+
+    /**
+     * Insert or update gettext translations.
+     * Skips update if the existing row has status = HUMAN_REVIEWED to protect
+     * manually fixed translations from being overwritten by bad LibreTranslate output.
+     */
+    public function save_gettext_translation( string $original, string $translated, string $domain, int $status, string $lang_code ): void {
+        $table = $this->get_gettext_table_name( $lang_code );
+
+        // Check if exists and its status
+        $existing = $this->db->get_row(
+            $this->db->prepare( "SELECT id, status FROM `{$table}` WHERE original = %s AND domain = %s", $original, $domain )
+        );
+
+        if ( $existing ) {
+            // Skip update if human-reviewed to protect manually fixed translations
+            if ( (int) $existing->status === self::HUMAN_REVIEWED ) {
+                return;
+            }
+            $this->db->update(
+                $table,
+                [ 'translated' => $translated, 'status' => $status ],
+                [ 'id' => $existing->id ],
+                [ '%s', '%d' ],
+                [ '%d' ]
+            );
+        } else {
+            $this->db->insert(
+                $table,
+                [
+                    'original'   => $original,
+                    'translated' => $translated,
+                    'domain'     => $domain,
+                    'status'     => $status,
+                ],
+                [ '%s', '%s', '%s', '%d' ]
+            );
+        }
+    }
+
+    /**
+     * Get translation statistics per language.
+     *
+     * @return array{lang_code: string, total: int, translated: int, machine: int, human: int, percentage: float}[]
+     */
+    public function get_translation_stats_per_language(): array {
+        $raw = [];
+        $languages_obj = Transleti_Core::get_instance()->get_component( 'languages' );
+
+        // Pass 1: collect per-language counts (own total).
+        // Use full locale as key so es_ES and es_AR are separate entries.
+        // Use get_storage_key() for table names so es_AR → wp_transleti_dictionary_es_ar.
+        foreach ( $this->settings['translation_languages'] as $lang ) {
+            if ( $lang === $this->settings['default_language'] ) {
+                continue;
+            }
+
+            $storage_key = $languages_obj->get_storage_key( $lang );
+            $iso         = $languages_obj->get_iso_code( $lang );
+            $table       = $this->get_table_name( $storage_key );
+            $gt_table    = $this->get_gettext_table_name( $storage_key );
+
+            $own_total  = 0;
+            $translated = 0;
+            $machine    = 0;
+            $human      = 0;
+
+            if ( $this->db->get_var( "SHOW TABLES LIKE '$table'" ) === $table ) {
+                $own_total  += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}`" );
+                $translated += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE translated <> '' AND translated IS NOT NULL" );
+                $machine    += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::MACHINE_TRANSLATED . " AND translated <> ''" );
+                $human      += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::HUMAN_REVIEWED . " AND translated <> ''" );
+            }
+
+            if ( $this->db->get_var( "SHOW TABLES LIKE '$gt_table'" ) === $gt_table ) {
+                $own_total  += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}`" );
+                $translated += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE translated <> '' AND translated IS NOT NULL" );
+                $machine    += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::MACHINE_TRANSLATED . " AND translated <> ''" );
+                $human      += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::HUMAN_REVIEWED . " AND translated <> ''" );
+            }
+
+            $raw[ $lang ] = [
+                'lang_code'  => $iso,
+                'lang_name'  => $languages_obj->get_language_names( $lang )['native_name'] ?? $lang,
+                'own_total'  => $own_total,
+                'translated' => $translated,
+                'machine'    => $machine,
+                'human'      => $human,
+            ];
+        }
+
+        if ( empty( $raw ) ) {
+            return [];
+        }
+
+        // Use the highest known total across all languages as the expected
+        // baseline. This avoids showing 100% for a language that has only
+        // discovered a few strings while others know about many more.
+        $baseline = 0;
+        foreach ( $raw as $row ) {
+            if ( $row['own_total'] > $baseline ) {
+                $baseline = $row['own_total'];
+            }
+        }
+
+        $stats = [];
+        foreach ( $raw as $lang => $row ) {
+            $expected = max( $row['own_total'], $baseline );
+            if ( $expected === 0 ) {
+                continue;
+            }
+            $translated = $row['translated'];
+
+            // If every string known for THIS language is translated, the
+            // language is complete from its own perspective — show 100% even
+            // if another locale has discovered more strings (those will be
+            // synced and translated on the next cron pass).
+            if ( $row['own_total'] > 0 && $translated >= $row['own_total'] ) {
+                $pct = 100.0;
+            } else {
+                $pct = round( ( $translated / $expected ) * 100, 1 );
+                // Defensive cap: never display 100% while some string is still
+                // pending — round-up edge cases would otherwise mislead.
+                if ( $pct >= 100 ) {
+                    $pct = 99.9;
+                }
+            }
+
+            $stats[ $lang ] = [
+                'lang_code'  => $row['lang_code'],
+                'lang_name'  => $row['lang_name'],
+                'total'      => $expected,
+                'translated' => $translated,
+                'machine'    => $row['machine'],
+                'human'      => $row['human'],
+                'percentage' => $pct,
+            ];
+        }
+
+        return $stats;
+    }
+}

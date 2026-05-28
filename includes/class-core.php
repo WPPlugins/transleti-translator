@@ -1,0 +1,659 @@
+<?php
+
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+/**
+ * Core plugin class — singleton that initializes all components.
+ */
+class Transleti_Core {
+
+    private static ?Transleti_Core $instance = null;
+
+    private array $components = [];
+    private array $settings = [];
+
+    public static function get_instance(): self {
+        if ( self::$instance === null ) {
+            self::$instance = new self();
+        }
+        return self::$instance;
+    }
+
+    private function __construct() {
+        // Make the singleton reachable before init_components/register_hooks
+        // run, so any component (e.g. Transleti_WC_Compat::register_hooks) calling
+        // Transleti_Core::get_instance() during boot doesn't trigger recursive
+        // construction and exhaust memory.
+        self::$instance = $this;
+
+        // Must run before get_settings(): users upgrading from <= 1.8.x have
+        // their config under the legacy "tlt_*" option keys; without this the
+        // first load after upgrade reads empty defaults and looks like a reset.
+        self::maybe_migrate_legacy_prefix();
+
+        $this->settings = $this->get_settings();
+        $this->init_components();
+        $this->register_hooks();
+    }
+
+    /**
+     * One-shot upgrade shim for sites that ran transleti-translator <= 1.8.x,
+     * which used the legacy "tlt_*" / "_tlt_*" prefix. Copies values forward
+     * to the new "transleti_*" / "_transleti_*" prefix and clears the old
+     * cron event. The legacy options are intentionally NOT deleted — so that
+     * if some other plugin on the site already owns the new key (the new
+     * prefix is generic), we don't destroy our own data when the copy is a
+     * no-op. Safe to run at every boot; guarded by a sentinel.
+     */
+    private static function maybe_migrate_legacy_prefix(): void {
+        if ( get_option( 'transleti_legacy_prefix_migrated' ) ) {
+            return;
+        }
+
+        $option_map = [
+            'tlt_settings'         => 'transleti_settings',
+            'tlt_version'          => 'transleti_version',
+            'tlt_cron_token'       => 'transleti_cron_token',
+            'tlt_api_last_error'   => 'transleti_api_last_error',
+            'tlt_batch_enabled'    => 'transleti_batch_enabled',
+            'tlt_batch_progress'   => 'transleti_batch_progress',
+            'tlt_wc_slug_map_v'    => 'transleti_wc_slug_map_v',
+            'tlt_batch_lock'       => 'transleti_batch_lock',
+            'tlt_auto_start_tried' => 'transleti_auto_start_tried',
+        ];
+
+        $sentinel = '__transleti_missing__';
+        $legacy_seen = false;
+
+        foreach ( $option_map as $old => $new ) {
+            $value = get_option( $old, $sentinel );
+            if ( $value === $sentinel ) {
+                continue;
+            }
+            $legacy_seen = true;
+
+            // Only write to the new key if it's currently absent — never
+            // overwrite a value some other plugin (or a fresh activation)
+            // may have set there.
+            if ( get_option( $new, $sentinel ) === $sentinel ) {
+                update_option( $new, $value );
+            }
+        }
+
+        if ( $legacy_seen ) {
+            // Rename _tlt_content_hash_* / _tlt_slug_* post-meta in one query.
+            // Skipped on sites that never used the legacy prefix.
+            global $wpdb;
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared
+            $wpdb->query(
+                "UPDATE {$wpdb->postmeta}
+                    SET meta_key = CONCAT('_transleti_', SUBSTRING(meta_key, 6))
+                  WHERE meta_key LIKE '\\_tlt\\_%'"
+            );
+
+            // Old cron event no longer has a handler — drop it.
+            wp_clear_scheduled_hook( 'tlt_batch_translate' );
+        }
+
+        update_option( 'transleti_legacy_prefix_migrated', '1', true );
+    }
+
+    /**
+     * Get plugin settings with defaults.
+     */
+    public function get_settings(): array {
+        if ( ! empty( $this->settings ) ) {
+            return $this->settings;
+        }
+
+        $saved = get_option( 'transleti_settings', [] );
+        $defaults = [
+            'default_language'            => get_locale() ?: 'en_US',
+            'translation_languages'       => [ get_locale() ?: 'en_US' ],
+            'publish_languages'           => [ get_locale() ?: 'en_US' ],
+            'url_slugs'                   => [],
+            'add_subdirectory_to_default' => 'no',
+            'force_language_to_links'     => 'yes',
+            'machine_translation'         => 'yes',
+            'libretranslate_url'          => 'https://sv1.transleti.com',
+            'api_key'                     => '',
+            'floater_enabled'             => 'yes',
+            'floater_position'            => 'bottom-right',
+            'floater_color'               => 'dark',
+            'floater_style'               => 'flags-full-names',
+            'shortcode_style'             => 'flags-full-names',
+            'menu_style'                  => 'flags-full-names',
+            'translate_slugs'             => 'yes',
+            'auto_detect_language'        => 'no',
+            'seo_hreflang'               => 'yes',
+            'do_not_translate'            => '',
+        ];
+
+        $this->settings = wp_parse_args( $saved, $defaults );
+
+        // Ensure default language is in translation_languages
+        if ( ! in_array( $this->settings['default_language'], $this->settings['translation_languages'], true ) ) {
+            array_unshift( $this->settings['translation_languages'], $this->settings['default_language'] );
+        }
+
+        // Generate url_slugs if empty
+        if ( empty( $this->settings['url_slugs'] ) ) {
+            $languages_obj = $this->get_component( 'languages' );
+            if ( $languages_obj ) {
+                foreach ( $this->settings['translation_languages'] as $lang ) {
+                    $this->settings['url_slugs'][ $lang ] = $languages_obj->get_iso_code( $lang );
+                }
+            }
+        }
+
+        return $this->settings;
+    }
+
+    /**
+     * Initialize all plugin components.
+     * Lazy: only instantiate what's needed for the current context.
+     */
+    private function init_components(): void {
+        // Run schema migrations if the stored version is older than the running plugin.
+        // Activation hook only fires on first activation, so plugin upgrades need this
+        // to pick up new tables without requiring a manual deactivate/reactivate.
+        $this->maybe_run_db_migrations();
+
+        // Always needed
+        $this->components['languages']          = new Transleti_Languages();
+        $this->components['settings']           = new Transleti_Settings( $this->settings );
+        $this->components['query']              = new Transleti_Query( $this->settings );
+        $this->components['url_converter']      = new Transleti_Url_Converter( $this->settings );
+        $this->components['batch_translator']   = new Transleti_Batch_Translator( $this->settings );
+        $this->components['user_roles']         = new Transleti_User_Roles( $this->settings );
+
+        if ( is_admin() && ! wp_doing_ajax() ) {
+            // Admin page only
+            $this->components['string_manager'] = new Transleti_String_Manager( $this->settings );
+            return;
+        }
+
+        if ( wp_doing_ajax() ) {
+            $this->components['editor_api']     = new Transleti_Editor_Api( $this->settings );
+            // String manager is needed in AJAX context too so its wp_ajax_*
+            // handlers (transleti_inline_save, transleti_bulk_translate, transleti_export_translations)
+            // get registered. Without this, inline saves from the Translations
+            // tab silently return 0 and the UI shows "Error".
+            $this->components['string_manager'] = new Transleti_String_Manager( $this->settings );
+            return;
+        }
+
+        if ( wp_doing_cron() ) {
+            $this->components['machine_translator'] = new Transleti_Machine_Translator( $this->settings );
+            $this->components['seo_pack']           = new Transleti_Seo_Pack( $this->settings );
+            return;
+        }
+
+        // Frontend: always need switcher and detection (lightweight)
+        $this->components['language_switcher']  = new Transleti_Language_Switcher( $this->settings );
+        $this->components['language_detection'] = new Transleti_Language_Detection( $this->settings );
+
+        // Heavy frontend components: only instantiate on-demand via get_component()
+        // They'll be created in register_hooks() only when on a translated language.
+    }
+
+    /**
+     * Bring the schema in sync with the running plugin version.
+     */
+    private function maybe_run_db_migrations(): void {
+        $stored = (string) get_option( 'transleti_version', '' );
+        if ( $stored === TRANSLETI_VERSION ) {
+            return;
+        }
+
+        Transleti_Activator::create_image_translations_table();
+        Transleti_Activator::add_attempts_column_to_gettext_tables();
+
+        update_option( 'transleti_version', TRANSLETI_VERSION );
+    }
+
+    /**
+     * Get a component by name, with lazy instantiation for heavy components.
+     */
+    public function get_component( string $name ): ?object {
+        if ( isset( $this->components[ $name ] ) ) {
+            return $this->components[ $name ];
+        }
+
+        // Lazy-create heavy frontend components only when requested
+        $lazy_map = [
+            'translation_render'  => 'Transleti_Translation_Render',
+            'gettext_manager'     => 'Transleti_Gettext_Manager',
+            'translation_editor'  => 'Transleti_Translation_Editor',
+            'seo_pack'            => 'Transleti_Seo_Pack',
+            'seo_gate'            => 'Transleti_Seo_Gate',
+            'menu_translator'     => 'Transleti_Menu_Translator',
+            'machine_translator'  => 'Transleti_Machine_Translator',
+            'wc_compat'           => 'Transleti_WC_Compat',
+            'term_translator'     => 'Transleti_Term_Translator',
+        ];
+
+        if ( isset( $lazy_map[ $name ] ) && class_exists( $lazy_map[ $name ] ) ) {
+            $this->components[ $name ] = new $lazy_map[ $name ]( $this->settings );
+            return $this->components[ $name ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Register global hooks.
+     */
+    private function register_hooks(): void {
+        $is_admin = is_admin();
+        $is_ajax  = wp_doing_ajax();
+        $is_cron  = wp_doing_cron();
+
+        // ---- Always register (admin + frontend + cron) ----
+
+        // Batch translator: cron hook + AJAX controls + cron_schedules
+        $batch = $this->get_component( 'batch_translator' );
+        $batch->register_hooks();
+
+        // Weekly digest cron handler must be hooked in every request because
+        // wp-cron fires during a frontend or CLI request, not in admin context.
+        add_action( 'transleti_weekly_digest', [ $this->get_component( 'settings' ), 'send_weekly_digest' ] );
+
+        // Lock the WPLANG option to Transleti's default_language so the site
+        // locale stays stable for WooCommerce / SEO plugins. pre_option_WPLANG
+        // makes get_option() always return the locked value (front-end + cron
+        // + REST); pre_update_option_WPLANG rejects writes from the Settings
+        // → General form. Per-user admin locale (profile.php) is unaffected
+        // because determine_locale() prefers get_user_locale() in admin.
+        $settings_component = $this->get_component( 'settings' );
+        if ( $settings_component ) {
+            add_filter( 'pre_option_WPLANG',        [ $settings_component, 'filter_wplang_option' ] );
+            add_filter( 'pre_update_option_WPLANG', [ $settings_component, 'reject_wplang_update' ], 10, 2 );
+            add_filter( 'allowed_options',          [ $settings_component, 'strip_wplang_from_allowed_options' ] );
+        }
+
+        // Auto-start batch translation when machine translation is enabled (only in admin to save memory)
+        if ( is_admin() && ! empty( $this->settings['machine_translation'] ) && $this->settings['machine_translation'] === 'yes' ) {
+            add_action( 'admin_init', [ $batch, 'auto_start_if_needed' ], 5 );
+        }
+
+        // User roles
+        $user_roles = $this->get_component( 'user_roles' );
+        $user_roles->register_hooks();
+
+        // Menu translator — register in ALL contexts (admin + frontend) so the
+        // "Language Switcher" meta box appears in Appearance > Menus AND the
+        // placeholder expands on every page (including the default language).
+        // The translation filters inside guard themselves on $transleti_current_language,
+        // so registering globally is safe.
+        $menu_translator = $this->get_component( 'menu_translator' );
+        $menu_translator->register_hooks();
+
+        // Term translator — also registered globally because its hooks span
+        // both contexts: created_term / edited_term run in admin (auto-
+        // translate on save), term_link / request / get_term run on the
+        // frontend (rewrite URLs + names). Each handler bails on contexts
+        // where it doesn't apply, so global registration is safe.
+        $term_translator = $this->get_component( 'term_translator' );
+        if ( $term_translator ) {
+            $term_translator->register_hooks();
+        }
+
+        // Strip <transleti-gettext> wrappers from outgoing emails (subject + body).
+        // Form plugins (WPForms, CF7, Gravity, etc.) call __()/_e() while
+        // building the email body — wrappers leak through because emails skip
+        // the output buffer that normally unwraps them. Must run BEFORE the
+        // WC compat email translator (priority 5) so wrappers don't get fed
+        // through LibreTranslate, which corrupts the tag delimiters.
+        $gettext_manager_global = $this->get_component( 'gettext_manager' );
+        if ( $gettext_manager_global ) {
+            add_filter( 'wp_mail', [ $gettext_manager_global, 'filter_wp_mail' ], 1, 1 );
+        }
+
+        // WooCommerce compatibility — register everywhere WC may be active:
+        // admin (slug migration), AJAX/REST (Store API + classic checkout),
+        // cron (transactional emails sent from queued jobs), and frontend
+        // (login redirects, order language capture).
+        if ( class_exists( 'WooCommerce' ) ) {
+            $wc_compat = $this->get_component( 'wc_compat' );
+            if ( $wc_compat ) {
+                $wc_compat->register_hooks();
+            }
+        }
+
+        // Plugin settings link on plugins page
+        add_filter( 'plugin_action_links_' . TRANSLETI_PLUGIN_BASENAME, function ( $links ) {
+            $settings_link = '<a href="' . admin_url( 'admin.php?page=transleti-translator' ) . '">' . __( 'Settings', 'transleti-translator' ) . '</a>';
+            array_unshift( $links, $settings_link );
+            return $links;
+        } );
+
+        // ---- Admin AJAX handlers (register in both admin and AJAX contexts) ----
+        add_action( 'wp_ajax_transleti_send_diagnostic', function () {
+            check_ajax_referer( 'transleti_send_diagnostic', 'nonce' );
+            if ( ! current_user_can( 'manage_options' ) ) {
+                wp_send_json_error( [ 'message' => __( 'Unauthorized', 'transleti-translator' ) ] );
+            }
+
+            $note    = isset( $_POST['note'] ) ? sanitize_textarea_field( wp_unslash( $_POST['note'] ) ) : '';
+            $inspect = isset( $_POST['inspect_post'] ) ? sanitize_text_field( wp_unslash( $_POST['inspect_post'] ) ) : '';
+            $report  = Transleti_Diagnostic_Report::collect( $note, $inspect );
+
+            $opts    = get_option( 'transleti_settings', [] );
+            $api_key = is_array( $opts ) && ! empty( $opts['api_key'] ) ? (string) $opts['api_key'] : '';
+
+            $response = wp_remote_post( 'https://api.transleti.com/v1/diagnostic/submit', [
+                'timeout'   => 30,
+                'headers'   => [ 'Content-Type' => 'application/json' ],
+                'sslverify' => false,
+                'body'      => wp_json_encode( [
+                    'api_key' => $api_key,
+                    'domain'  => home_url(),
+                    'report'  => $report,
+                ] ),
+            ] );
+
+            if ( is_wp_error( $response ) ) {
+                wp_send_json_error( [ 'message' => $response->get_error_message() ] );
+            }
+
+            $code = wp_remote_retrieve_response_code( $response );
+            $body = json_decode( wp_remote_retrieve_body( $response ), true );
+
+            if ( $code === 200 && is_array( $body ) && ! empty( $body['received'] ) ) {
+                wp_send_json_success( [
+                    'message'   => __( 'Diagnostic report sent successfully. Our team will review it.', 'transleti-translator' ),
+                    'report_id' => isset( $body['report_id'] ) ? (string) $body['report_id'] : '',
+                ] );
+            }
+
+            $err = is_array( $body ) && isset( $body['error'] )
+                ? (string) $body['error']
+                : sprintf( /* translators: %d: HTTP status code */ __( 'Gateway returned HTTP %d', 'transleti-translator' ), $code );
+            wp_send_json_error( [ 'message' => $err ] );
+        } );
+
+        add_action( 'wp_ajax_transleti_test_connection', function () {
+            check_ajax_referer( 'transleti_test_translate', 'nonce' );
+            if ( ! current_user_can( 'manage_options' ) ) {
+                wp_send_json_error( __( 'Unauthorized', 'transleti-translator' ) );
+            }
+            $url = isset( $_POST['url'] ) ? esc_url_raw( wp_unslash( $_POST['url'] ) ) : '';
+            if ( empty( $url ) ) {
+                wp_send_json_error( __( 'No URL provided', 'transleti-translator' ) );
+            }
+            $response = wp_remote_get( rtrim( $url, '/' ) . '/languages', [
+                'timeout'   => 8,
+                'sslverify' => false,
+            ] );
+            if ( is_wp_error( $response ) ) {
+                $msg = $response->get_error_message();
+                // Translate common cURL timeout/connection messages into
+                // actionable advice. The raw "Operation timed out after
+                // 8001 ms" is useless to non-technical users.
+                if ( stripos( $msg, 'timed out' ) !== false || stripos( $msg, 'timeout' ) !== false ) {
+                    $msg = __( 'Server did not respond. Check the URL is correct and the translation server is running.', 'transleti-translator' );
+                } elseif ( stripos( $msg, 'could not resolve' ) !== false || stripos( $msg, 'name or service' ) !== false ) {
+                    $msg = __( 'Could not resolve hostname. Check the URL is correct.', 'transleti-translator' );
+                }
+                wp_send_json_error( $msg );
+            }
+            $code = wp_remote_retrieve_response_code( $response );
+            if ( $code !== 200 ) {
+                wp_send_json_error( sprintf(
+                    /* translators: %d: HTTP status code returned by the LibreTranslate server. */
+                    __( 'Server returned HTTP %d.', 'transleti-translator' ),
+                    $code
+                ) );
+            }
+            $body = json_decode( wp_remote_retrieve_body( $response ), true );
+            if ( is_array( $body ) ) {
+                wp_send_json_success( [ 'languages' => count( $body ) ] );
+            }
+            wp_send_json_error( __( 'Invalid response from server', 'transleti-translator' ) );
+        } );
+
+        // ---- Admin-only hooks (page rendering, not AJAX) ----
+        if ( $is_admin && ! $is_ajax ) {
+            $settings = $this->get_component( 'settings' );
+            add_action( 'admin_menu', [ $settings, 'register_menu_page' ] );
+            add_action( 'admin_init', [ $settings, 'register_setting' ] );
+            add_action( 'admin_enqueue_scripts', [ $settings, 'enqueue_admin_scripts' ] );
+            add_action( 'admin_enqueue_scripts', [ $settings, 'enqueue_menu_icon_css' ] );
+            add_action( 'admin_notices', [ $settings, 'render_api_error_notice' ] );
+            add_action( 'admin_notices', [ $settings, 'render_stuck_posts_notice' ] );
+            add_action( 'admin_notices', [ $settings, 'render_wplang_lock_notice' ] );
+
+            // Schedule the weekly digest if not already scheduled. We do this
+            // lazily in admin context rather than on activation so existing
+            // installs that miss the activation hook (e.g. upgraded via FTP)
+            // still pick up the schedule.
+            if ( ! wp_next_scheduled( 'transleti_weekly_digest' ) ) {
+                wp_schedule_event( time() + DAY_IN_SECONDS, 'weekly', 'transleti_weekly_digest' );
+            }
+
+            $string_manager = $this->get_component( 'string_manager' );
+            $string_manager->register_hooks();
+
+            Transleti_Image_Translation::register_admin_hooks();
+
+            return; // No frontend hooks needed in admin
+        }
+
+        // ---- AJAX hooks ----
+        if ( $is_ajax ) {
+            $editor_api = $this->get_component( 'editor_api' );
+            if ( $editor_api ) {
+                $editor_api->register_hooks();
+            }
+
+            // String manager's AJAX handlers (inline save, bulk translate, export)
+            $string_manager_ajax = $this->get_component( 'string_manager' );
+            if ( $string_manager_ajax ) {
+                $string_manager_ajax->register_hooks();
+            }
+
+            // Translate responses to admin-ajax.php requests that originated
+            // on a translated frontend page (e.g. HivePress filters, WC
+            // mini-cart, comment replies). Runs on 'init' so the buffer wraps
+            // the full ajax handler output.
+            $render = $this->get_component( 'translation_render' );
+            if ( $render ) {
+                add_action( 'init', [ $render, 'start_ajax_output_buffer' ], 0 );
+            }
+
+            return; // No other frontend hooks needed in AJAX
+        }
+
+        // ---- Cron: skip frontend hooks ----
+        if ( $is_cron ) {
+            return;
+        }
+
+        // ---- Frontend-only hooks (below this line) ----
+
+        // Strip language prefix from URL before WP parses the request
+        $url_converter = $this->get_component( 'url_converter' );
+        $url_converter->strip_lang_prefix_from_request();
+
+        // Check if we're on a translated (non-default) language.
+        // After strip_lang_prefix_from_request(), $transleti_current_language is set
+        // only if a language prefix was found. If null, we're on default.
+        global $transleti_current_language;
+        $is_translated = ! empty( $transleti_current_language ) && $transleti_current_language !== $this->settings['default_language'];
+
+        // Lightweight hooks — always register on frontend (minimal overhead)
+        add_action( 'template_redirect', [ $url_converter, 'maybe_redirect' ], 1 );
+
+        // Prevent WordPress canonical redirect loop when we've stripped language prefix from homepage
+        add_filter( 'redirect_canonical', [ $url_converter, 'prevent_canonical_redirect_for_homepage' ] );
+
+        // Language switcher (always visible)
+        $switcher = $this->get_component( 'language_switcher' );
+        add_shortcode( 'transleti-switcher', [ $switcher, 'shortcode_output' ] );
+        add_action( 'wp_footer', [ $switcher, 'floater_output' ] );
+        add_action( 'wp_enqueue_scripts', [ $switcher, 'enqueue_scripts' ] );
+
+        // hreflang tags (always in <head>)
+        if ( $this->settings['seo_hreflang'] === 'yes' ) {
+            add_action( 'wp_head', [ $url_converter, 'add_hreflang_to_head' ] );
+        }
+
+        // Language detection (browser redirect — only for default lang visitors)
+        $detection = $this->get_component( 'language_detection' );
+        $detection->register_hooks();
+
+        // Rewrite home_url() to include language prefix.
+        // Also needed on the default language when "subdirectory for default" is enabled,
+        // so menus/widgets/theme links include the /{slug}/ prefix.
+        $needs_home_url_filter = ! empty( $transleti_current_language ) && (
+            $transleti_current_language !== $this->settings['default_language']
+            || ( $this->settings['add_subdirectory_to_default'] ?? 'no' ) === 'yes'
+        );
+        if ( $needs_home_url_filter ) {
+            add_filter( 'home_url', [ $url_converter, 'add_language_to_home_url' ], 1, 4 );
+
+            // Suppress home_url language prefix during WP::parse_request so
+            // WP doesn't strip the language slug from the canonical permalink
+            // (e.g. lang "fr" stripped from start of "free-translation-..." slug).
+            add_filter( 'do_parse_request', [ $url_converter, 'mark_parse_request_start' ] );
+            add_action( 'parse_request',    [ $url_converter, 'mark_parse_request_end' ] );
+        }
+
+        // Sitemap hreflang must register on EVERY frontend request — Google
+        // fetches /sitemaps.xml in the default-language context, so the
+        // hreflang filters need to run there too (not only on /{lang}/ URLs).
+        // Lightweight: just adds <xhtml:link> entries to existing sitemap XML.
+        $seo_pack_global = $this->get_component( 'seo_pack' );
+        if ( $seo_pack_global ) {
+            $seo_pack_global->register_sitemap_hooks();
+        }
+
+        // Translation editor — register globally so the admin-bar button and
+        // ?transleti-edit=true work everywhere (wp-admin pages, default-language
+        // frontend, settings panel button). The editor's own hooks are inert
+        // until the query param is set, so this has no overhead.
+        $editor_global = $this->get_component( 'translation_editor' );
+        if ( $editor_global ) {
+            $editor_global->register_hooks();
+        }
+
+        // ---- Heavy hooks — ONLY on translated language pages ----
+        // These add significant overhead (gettext filters, output buffer,
+        // DOMDocument parsing, menu translation) so skip on default language.
+        if ( ! $is_translated ) {
+            return;
+        }
+
+        // Set WordPress locale to the TARGET language (es_ES on /es/, fr_FR on
+        // /fr/, etc.) so `<html lang>`, og:locale, dc.language, date/number
+        // formatting, WC login redirect and the _wp_http_referer field reflect
+        // the visitor's actual language. This mirrors what TranslatePress and
+        // WPML do. Native Spanish MO files loaded by core/WC/themes are still
+        // intercepted by the gettext wrappers below, so our dictionary stays
+        // authoritative for strings we have translated ourselves.
+        add_filter( 'determine_locale', [ $this, 'force_target_locale' ], PHP_INT_MAX );
+        add_filter( 'locale',           [ $this, 'force_target_locale' ], PHP_INT_MAX );
+
+        // Output buffer translation (DOMDocument parsing — memory intensive)
+        $render = $this->get_component( 'translation_render' );
+        add_action( 'template_redirect', [ $render, 'start_output_buffer' ], 0 );
+
+        // Gettext interception — staged like TranslatePress:
+        //   1. WC-only filter at wp_loaded @19 (catches WooCommerce strings
+        //      that render before wp_head: ajax cart, mini-cart fragments,
+        //      account dashboard — all the things that fire early).
+        //   2. General filter at wp_head @100 (every other __() / _e() call).
+        //   3. Wrapper-stripping filters on sanitize_title / esc_url / date_i18n
+        //      so markers never reach URL slugs, escaped URLs, or date formats.
+        $gettext = $this->get_component( 'gettext_manager' );
+        $this->initialize_gettext_processing( $gettext );
+
+        // SEO Pack (slug translation)
+        $seo_pack = $this->get_component( 'seo_pack' );
+        $seo_pack->register_hooks();
+
+        // SEO Gate — 503 for untranslated singulars, pre_get_posts filter for
+        // archives. Must run before translation_render's output buffer so the
+        // gate can clean buffers and exit cleanly.
+        $seo_gate = $this->get_component( 'seo_gate' );
+        $seo_gate->register_hooks();
+    }
+
+    /**
+     * Filter callback for `determine_locale` / `locale`.
+     * Returns the current visitor's target language (from $transleti_current_language, set by
+     * the URL converter) so WP core, WC, themes and plugins render in the
+     * visitor's actual locale. Only registered on translated frontend requests,
+     * so admin UI and cron keep their real locale.
+     */
+    public function force_target_locale( $locale ) {
+        global $transleti_current_language;
+        return ! empty( $transleti_current_language ) ? $transleti_current_language : $locale;
+    }
+
+    /**
+     * Stage the gettext filters like TranslatePress:
+     *   - Strip wrappers from sanitize_title / esc_url / date_i18n (always).
+     *   - If WooCommerce is active, register WC-only gettext filters on
+     *     wp_loaded @19 so strings rendered before wp_head get wrapped.
+     *   - Register the full gettext filters on wp_head @100 (or
+     *     template_redirect @10 for block themes, which skip wp_head).
+     *   - When the full filter registers, remove the WC-only one to avoid
+     *     running the filter twice on every WC string.
+     */
+    private function initialize_gettext_processing( Transleti_Gettext_Manager $gettext ): void {
+        // Wrapper-stripping filters — always on, cheap, protect WP core output.
+        add_filter( 'sanitize_title', [ $gettext, 'filter_sanitize_title' ], 1, 3 );
+        add_filter( 'clean_url',      [ $gettext, 'filter_clean_url' ], 1, 3 );
+        add_filter( 'date_i18n',      [ $gettext, 'filter_date_i18n_format' ], 1, 1 );
+
+        $is_block_theme = function_exists( 'wp_is_block_theme' ) && wp_is_block_theme();
+
+        if ( class_exists( 'WooCommerce' ) ) {
+            add_action( 'wp_loaded', function () use ( $gettext ) {
+                add_filter( 'gettext',               [ $gettext, 'process_gettext_wc' ], 10, 3 );
+                add_filter( 'gettext_with_context',  [ $gettext, 'process_gettext_with_context_wc' ], 10, 4 );
+                add_filter( 'ngettext',              [ $gettext, 'process_ngettext_wc' ], 10, 5 );
+            }, 19 );
+        }
+
+        $register_full_filters = function () use ( $gettext ) {
+            if ( class_exists( 'WooCommerce' ) ) {
+                remove_filter( 'gettext',              [ $gettext, 'process_gettext_wc' ], 10 );
+                remove_filter( 'gettext_with_context', [ $gettext, 'process_gettext_with_context_wc' ], 10 );
+                remove_filter( 'ngettext',             [ $gettext, 'process_ngettext_wc' ], 10 );
+            }
+            add_filter( 'gettext',              [ $gettext, 'process_gettext' ], 10, 3 );
+            add_filter( 'gettext_with_context', [ $gettext, 'process_gettext_with_context' ], 10, 4 );
+            add_filter( 'ngettext',             [ $gettext, 'process_ngettext' ], 10, 5 );
+        };
+
+        if ( $is_block_theme ) {
+            add_action( 'template_redirect', $register_full_filters, 10 );
+        } else {
+            add_action( 'wp_head', $register_full_filters, 100 );
+        }
+    }
+
+    /**
+     * Prepend the current language URL slug to a redirect target so WC
+     * login/register/logout redirects stay on the translated page.
+     */
+    public function add_lang_prefix_to_url( $url ) {
+        global $transleti_current_language;
+        if ( empty( $transleti_current_language ) || $transleti_current_language === $this->settings['default_language'] ) {
+            return $url;
+        }
+
+        $url_converter = $this->get_component( 'url_converter' );
+        if ( ! $url_converter || ! method_exists( $url_converter, 'get_url_for_language' ) ) {
+            return $url;
+        }
+
+        return $url_converter->get_url_for_language( $transleti_current_language, (string) $url );
+    }
+
+}
