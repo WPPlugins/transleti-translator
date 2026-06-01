@@ -305,6 +305,7 @@ class Transleti_Batch_Translator {
             // union of all known originals — fully autonomous, no page visits
             // required. Idempotent: when balanced, all checks pass and we exit
             // immediately on row-count parity.
+            $this->normalize_exhausted_gettext_rows( $lang_keys, $languages );
             $phase_0_inserted = $this->sync_gettext_across_langs( $lang_keys, $languages );
             if ( $phase_0_inserted > 0 ) {
                 $progress['strings_translated'] = ( $progress['strings_translated'] ?? 0 );
@@ -548,11 +549,105 @@ class Transleti_Batch_Translator {
             return [ [], [] ];
         }
 
-        $row_by_original = [];
+        // Pre-filter: rows whose original is a date, URL or pure-number/symbol
+        // never translate. Auto-resolve them in-place (translated = original,
+        // status = MACHINE_TRANSLATED) so they exit the pending queue and the
+        // LT batch is not wasted on them.
+        $skip_ids = [];
+        $remaining = [];
         foreach ( $rows as $row ) {
+            if ( self::is_skippable_pattern( (string) $row->original ) ) {
+                $skip_ids[] = (int) $row->id;
+            } else {
+                $remaining[] = $row;
+            }
+        }
+        if ( ! empty( $skip_ids ) ) {
+            $ids_csv = implode( ',', array_map( 'intval', $skip_ids ) );
+            // $table built above from $wpdb->prefix + sanitize_key($iso); $ids_csv is intval-cast.
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->query( $wpdb->prepare(
+                "UPDATE `{$table}` SET translated = original, status = %d, attempts = 0 WHERE id IN ({$ids_csv})",
+                Transleti_Query::MACHINE_TRANSLATED
+            ) );
+            // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        }
+        if ( empty( $remaining ) ) {
+            return [ [], [] ];
+        }
+
+        $row_by_original = [];
+        foreach ( $remaining as $row ) {
             $row_by_original[ $row->original ][] = $row;
         }
-        return [ $rows, $row_by_original ];
+        return [ $remaining, $row_by_original ];
+    }
+
+    /**
+     * Decide whether a string can never be meaningfully translated and should
+     * be stored as-is (translated = original). Caught patterns:
+     *   - empty / whitespace only
+     *   - no letters at all (pure numbers, symbols, codes)
+     *   - RFC 822 / ISO 8601 / YYYY-MM-DD date or timestamp
+     *   - bare http(s) URL
+     */
+    public static function is_skippable_pattern( string $s ): bool {
+        $s = trim( $s );
+        if ( $s === '' ) {
+            return true;
+        }
+        if ( ! preg_match( '/\p{L}/u', $s ) ) {
+            return true;
+        }
+        // RFC 822: "Sun, 31 May 2026 00:41:07 +0000"
+        if ( preg_match( '/^[A-Z][a-z]{2},\s+\d{1,2}\s+[A-Z][a-z]{2,}\s+\d{4}\s+\d{1,2}:\d{2}(:\d{2})?\s+[+\-]\d{4}$/', $s ) ) {
+            return true;
+        }
+        // ISO 8601: "2026-05-31T00:41:07Z" or "...+00:00"
+        if ( preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+\-]\d{2}:?\d{2})?$/', $s ) ) {
+            return true;
+        }
+        // Date-only: 2026-05-31
+        if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $s ) ) {
+            return true;
+        }
+        // Bare URL
+        if ( preg_match( '/^https?:\/\/\S+$/i', $s ) ) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Sweep orphan gettext rows where attempts hit the cap but status was
+     * never flipped to LT_FAILED. Legacy data from earlier plugin versions
+     * (before the CASE-WHEN status flip in bump_gettext_attempts) can sit at
+     * attempts=MAX with status=0, which excludes them from the pending query
+     * (attempts<MAX) but also from "resolved" stats (status!=3) — pegging the
+     * progress bar below 100% with no path forward.
+     */
+    private function normalize_exhausted_gettext_rows( array $lang_keys, $languages ): void {
+        global $wpdb;
+        foreach ( $lang_keys as $lang ) {
+            $sk = $languages->get_storage_key( $lang );
+            if ( ! $sk ) {
+                continue;
+            }
+            foreach ( [ 'gettext', 'dictionary' ] as $kind ) {
+                $table = $wpdb->prefix . 'transleti_' . $kind . '_' . sanitize_key( $sk );
+                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+                    continue;
+                }
+                $wpdb->query( $wpdb->prepare(
+                    "UPDATE `{$table}` SET status = %d WHERE status = %d AND attempts >= %d",
+                    Transleti_Query::LT_FAILED,
+                    Transleti_Query::NOT_TRANSLATED,
+                    self::GETTEXT_MAX_ATTEMPTS
+                ) );
+                // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            }
+        }
     }
 
     /**
@@ -847,9 +942,30 @@ class Transleti_Batch_Translator {
             if ( empty( $rows ) ) {
                 continue;
             }
+            // Pre-filter dates/URLs/symbol-only originals — auto-resolve so we
+            // don't burn an LT call on strings that have no meaningful target.
+            $skip_ids = [];
             $rows_by_original = [];
             foreach ( $rows as $row ) {
+                if ( self::is_skippable_pattern( (string) $row->original ) ) {
+                    $skip_ids[] = (int) $row->id;
+                    continue;
+                }
                 $rows_by_original[ $row->original ][] = $row;
+            }
+            if ( ! empty( $skip_ids ) ) {
+                foreach ( $skip_ids as $rid ) {
+                    $orig_row = null;
+                    foreach ( $rows as $r ) {
+                        if ( (int) $r->id === $rid ) { $orig_row = $r; break; }
+                    }
+                    if ( $orig_row ) {
+                        $query->update_translation( $rid, (string) $orig_row->original, Transleti_Query::MACHINE_TRANSLATED, $lk );
+                    }
+                }
+            }
+            if ( empty( $rows_by_original ) ) {
+                continue;
             }
             $plan[ $lk ]            = [ 'storage_key' => $lk, 'rows_by_original' => $rows_by_original ];
             $strings_by_lang[ $lk ] = array_keys( $rows_by_original );
@@ -862,20 +978,42 @@ class Transleti_Batch_Translator {
         // 2. Fire all langs in parallel via curl_multi.
         $multi = $mt->translate_multi_lang( $strings_by_lang, $this->settings['default_language'] );
 
-        // 3. Save per lang.
+        // 3. Save per lang and bump attempts on rows LT did not translate.
         $total = 0;
         foreach ( $plan as $lk => $info ) {
-            if ( empty( $multi[ $lk ] ) ) {
-                continue;
+            $translated_originals = [];
+            if ( ! empty( $multi[ $lk ] ) ) {
+                foreach ( $multi[ $lk ] as $original => $translated ) {
+                    if ( $translated === '' || $translated === null || ! isset( $info['rows_by_original'][ $original ] ) ) {
+                        continue;
+                    }
+                    foreach ( $info['rows_by_original'][ $original ] as $row ) {
+                        if ( $query->update_translation( (int) $row->id, (string) $translated, Transleti_Query::MACHINE_TRANSLATED, $info['storage_key'] ) ) {
+                            $total++;
+                        }
+                    }
+                    $translated_originals[ $original ] = true;
+                }
             }
-            foreach ( $multi[ $lk ] as $original => $translated ) {
-                if ( $translated === '' || $translated === null || ! isset( $info['rows_by_original'][ $original ] ) ) {
+            // Originals LT silently dropped (script-check, hallucination,
+            // placeholder mismatch, empty echo) — bump their attempts counter.
+            // After DICT_MAX_ATTEMPTS strikes the row flips to LT_FAILED and
+            // the queue moves on to newly-discovered strings further down.
+            $failed_ids = [];
+            foreach ( $info['rows_by_original'] as $orig => $rows ) {
+                if ( isset( $translated_originals[ $orig ] ) ) {
                     continue;
                 }
-                foreach ( $info['rows_by_original'][ $original ] as $row ) {
-                    if ( $query->update_translation( (int) $row->id, (string) $translated, Transleti_Query::MACHINE_TRANSLATED, $info['storage_key'] ) ) {
-                        $total++;
-                    }
+                foreach ( $rows as $r ) {
+                    $failed_ids[] = (int) $r->id;
+                }
+            }
+            if ( ! empty( $failed_ids ) ) {
+                $sk = $languages->get_storage_key( $lk );
+                if ( $sk ) {
+                    global $wpdb;
+                    $table = $wpdb->prefix . 'transleti_dictionary_' . sanitize_key( $sk );
+                    $this->bump_dict_attempts( $table, $failed_ids );
                 }
             }
         }
@@ -884,31 +1022,37 @@ class Transleti_Batch_Translator {
     }
 
     /**
+     * Increment `attempts` for the given dictionary row IDs. Rows reaching
+     * DICT_MAX_ATTEMPTS get status=LT_FAILED in the same UPDATE so the
+     * pending-query (status=0 AND attempts<MAX) filters them out — matches
+     * the gettext bump logic. DICT_MAX_ATTEMPTS reuses GETTEXT_MAX_ATTEMPTS
+     * because both queues face the same untranslatable patterns.
+     */
+    private function bump_dict_attempts( string $table, array $row_ids ): void {
+        global $wpdb;
+        if ( empty( $row_ids ) ) {
+            return;
+        }
+        $ids_csv = implode( ',', array_map( 'intval', $row_ids ) );
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        $wpdb->query( $wpdb->prepare(
+            "UPDATE `{$table}`
+             SET attempts = attempts + 1,
+                 status = CASE WHEN attempts + 1 >= %d THEN %d ELSE status END
+             WHERE id IN ({$ids_csv})",
+            self::GETTEXT_MAX_ATTEMPTS,
+            Transleti_Query::LT_FAILED
+        ) );
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+    }
+
+    /**
      * Translate pending gettext originals (status=0, translated='') for a
      * single language. Kept for direct callers; the batch loop uses the
      * parallel path above.
      */
     private function process_pending_gettext( string $iso, string $lang_locale ): int {
-        global $wpdb;
-
-        $table = $wpdb->prefix . 'transleti_gettext_' . sanitize_key( $iso );
-        // $table built from $wpdb->prefix + sanitize_key($iso).
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
-            return 0;
-        }
-
-        $rows = $wpdb->get_results( $wpdb->prepare(
-            "SELECT id, original, domain, attempts FROM `{$table}`
-             WHERE status = %d AND attempts < %d AND (translated IS NULL OR translated = '')
-             ORDER BY id ASC
-             LIMIT %d",
-            Transleti_Query::NOT_TRANSLATED,
-            self::GETTEXT_MAX_ATTEMPTS,
-            self::GETTEXT_BATCH_SIZE
-        ) );
-        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-
+        list( $rows, $row_by_original ) = $this->fetch_pending_gettext_rows( $iso );
         if ( empty( $rows ) ) {
             return 0;
         }
@@ -918,13 +1062,7 @@ class Transleti_Batch_Translator {
             return 0;
         }
 
-        $originals = [];
-        $row_by_original = [];
-        foreach ( $rows as $row ) {
-            $originals[] = $row->original;
-            $row_by_original[ $row->original ][] = $row; // may repeat per domain
-        }
-
+        $originals = array_keys( $row_by_original );
         $translations = $mt->translate(
             $originals,
             $lang_locale,

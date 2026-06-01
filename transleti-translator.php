@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Transleti Translator
  * Description: Automatic WordPress translation built on open-source technology — fast multilingual sites with hreflang sitemaps, WooCommerce support and unlimited languages.
- * Version: 1.9.21
+ * Version: 1.9.22
  * Author: Transleti
  * Author URI: https://transleti.com
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'TRANSLETI_VERSION', '1.9.21' );
+define( 'TRANSLETI_VERSION', '1.9.22' );
 define( 'TRANSLETI_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -86,7 +86,12 @@ add_action( 'plugins_loaded', function () {
     Transleti_Core::get_instance();
 }, 1 );
 
-// Load deploy tool in admin (dev only — deploy/ is excluded from SVN).
-if ( is_admin() && file_exists( TRANSLETI_PLUGIN_DIR . 'deploy/class-deploy-tool.php' ) ) {
-    require_once TRANSLETI_PLUGIN_DIR . 'deploy/class-deploy-tool.php';
+// Load deploy + l10n tools in admin (dev only — deploy/ is excluded from SVN).
+if ( is_admin() ) {
+    if ( file_exists( TRANSLETI_PLUGIN_DIR . 'deploy/class-deploy-tool.php' ) ) {
+        require_once TRANSLETI_PLUGIN_DIR . 'deploy/class-deploy-tool.php';
+    }
+    if ( file_exists( TRANSLETI_PLUGIN_DIR . 'deploy/class-l10n-tool.php' ) ) {
+        require_once TRANSLETI_PLUGIN_DIR . 'deploy/class-l10n-tool.php';
+    }
 }

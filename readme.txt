@@ -4,13 +4,15 @@ Tags: translation, multilingual, hreflang, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.21
+Stable tag: 1.9.22
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Automatic WordPress translation with parallel multi-language batches, hreflang sitemap and a visual translation editor.
+Automatic WordPress translation with a 7-day free trial — parallel multilingual batches, hreflang sitemap and a visual translation editor.
 
 == Description ==
+
+**Try the full plugin free for 7 days.** A payment method is required to start the trial, but you are not charged during the trial period and you can cancel anytime before it ends with no charge.
 
 Transleti Translator is a WordPress translation plugin built on open-source technology. Translations run in parallel batches across all target languages at once, so a multilingual site is fully indexed in minutes rather than hours.
 
@@ -18,6 +20,7 @@ Transleti Translator gives you a flat-rate connection to the Transleti translati
 
 = Features =
 
+* **7-day free trial** — full access for a week. A payment method is required to start; no charge during the trial and cancel anytime with no charge.
 * **Flat-rate pricing** — single subscription, no per-word fees, no per-language tiers.
 * **Built on open source** — the plugin itself is GPL, fully auditable, no proprietary lock-in.
 * **Parallel translation** — requests fan out to every target language simultaneously. A site with 10 languages translates in roughly the same time as a site with 1.
@@ -44,10 +47,11 @@ Transleti Translator gives you a flat-rate connection to the Transleti translati
 = How it works =
 
 1. Install and activate the plugin.
-2. Enter your Transleti API key.
-3. Choose your default language and the languages you want to publish.
-4. The plugin runs a background job that translates posts, menus, slugs and SEO meta automatically.
-5. Optionally edit any translation manually from the WordPress post editor.
+2. Sign up at https://transleti.com to get your API key (7 days free, cancel anytime during the trial with no charge).
+3. Enter your Transleti API key in the plugin settings.
+4. Choose your default language and the languages you want to publish.
+5. The plugin runs a background job that translates posts, menus, slugs and SEO meta automatically.
+6. Optionally edit any translation manually from the WordPress post editor.
 
 == Installation ==
 
@@ -59,6 +63,10 @@ Transleti Translator gives you a flat-rate connection to the Transleti translati
 6. Save settings — translation runs automatically in the background.
 
 == Frequently Asked Questions ==
+
+= Is there a free trial? =
+
+Yes. New accounts get 7 days of full access when you sign up at https://transleti.com. A payment method is required to start the trial, but you are not charged during the trial period and you can cancel anytime before it ends with no charge.
 
 = Is the plugin really fast even with many languages? =
 
@@ -107,6 +115,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 4. Multilingual sitemap output with hreflang alternates.
 
 == Changelog ==
+
+= 1.9.22 =
+* Fix: per-language progress no longer gets stuck below 100% on mixed-script content. Dictionary rows now retire after 3 failed translation attempts (mirroring the existing gettext mechanism), so untranslatable strings stop blocking the percentage indicator.
 
 = 1.9.21 =
 * Fix: visual editor — clicks on theme menu items (GeneratePress, Astra, Divi, Elementor Pro mega-menus, etc.) now open the translation panel reliably. Listener moved to `window` capture + `pointerdown` so theme menu togglers that call `stopPropagation()` can no longer swallow the selection click.
@@ -176,6 +187,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Manual edit protection improvements.
 
 == Upgrade Notice ==
+
+= 1.9.22 =
+Fixes per-language progress getting stuck around 95-96% on mixed-script content (Arabic, Hebrew, Russian, Greek, Czech). Recommended for all sites with non-Latin target languages.
 
 = 1.9.21 =
 Fixes a visual-editor regression where clicks on theme menu items (GeneratePress, Astra, Divi, Elementor Pro) didn't open the translation panel. Recommended for all users editing menus visually.

@@ -165,7 +165,12 @@ class Transleti_Query {
         $table = $this->get_table_name( $lang_code );
         $limit = max( 1, (int) $limit );
 
-        $query = "SELECT id, original FROM `{$table}` WHERE status = " . self::NOT_TRANSLATED
+        // attempts < DICT_MAX_ATTEMPTS so rows that LT consistently refuses
+        // (mixed-script tokens, brand names already in target language) get
+        // retired to LT_FAILED via Transleti_Batch_Translator::bump_dict_attempts
+        // instead of starving the queue forever.
+        $query = "SELECT id, original, attempts FROM `{$table}` WHERE status = " . self::NOT_TRANSLATED
+            . " AND attempts < 3"
             . " AND (translated = '' OR translated IS NULL) ORDER BY id ASC LIMIT {$limit}";
 
         $results = $this->db->get_results( $query );
@@ -456,12 +461,14 @@ class Transleti_Query {
             $translated = 0;
             $machine    = 0;
             $human      = 0;
+            $failed     = 0;
 
             if ( $this->db->get_var( "SHOW TABLES LIKE '$table'" ) === $table ) {
                 $own_total  += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}`" );
                 $translated += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE translated <> '' AND translated IS NOT NULL" );
                 $machine    += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::MACHINE_TRANSLATED . " AND translated <> ''" );
                 $human      += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::HUMAN_REVIEWED . " AND translated <> ''" );
+                $failed     += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::LT_FAILED . " AND (translated IS NULL OR translated = '')" );
             }
 
             if ( $this->db->get_var( "SHOW TABLES LIKE '$gt_table'" ) === $gt_table ) {
@@ -469,6 +476,7 @@ class Transleti_Query {
                 $translated += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE translated <> '' AND translated IS NOT NULL" );
                 $machine    += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::MACHINE_TRANSLATED . " AND translated <> ''" );
                 $human      += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::HUMAN_REVIEWED . " AND translated <> ''" );
+                $failed     += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::LT_FAILED . " AND (translated IS NULL OR translated = '')" );
             }
 
             $raw[ $lang ] = [
@@ -478,6 +486,7 @@ class Transleti_Query {
                 'translated' => $translated,
                 'machine'    => $machine,
                 'human'      => $human,
+                'failed'     => $failed,
             ];
         }
 
@@ -503,14 +512,21 @@ class Transleti_Query {
             }
             $translated = $row['translated'];
 
-            // If every string known for THIS language is translated, the
+            // Count LT_FAILED rows as "resolved" for percentage purposes:
+            // after GETTEXT_MAX_ATTEMPTS failed cron attempts the row is
+            // declared untranslatable and never retried, so leaving it in
+            // the "pending" denominator would peg the bar below 100% forever
+            // even when no further work is possible.
+            $resolved = $translated + ( $row['failed'] ?? 0 );
+
+            // If every string known for THIS language is resolved, the
             // language is complete from its own perspective — show 100% even
             // if another locale has discovered more strings (those will be
             // synced and translated on the next cron pass).
-            if ( $row['own_total'] > 0 && $translated >= $row['own_total'] ) {
+            if ( $row['own_total'] > 0 && $resolved >= $row['own_total'] ) {
                 $pct = 100.0;
             } else {
-                $pct = round( ( $translated / $expected ) * 100, 1 );
+                $pct = round( ( $resolved / $expected ) * 100, 1 );
                 // Defensive cap: never display 100% while some string is still
                 // pending — round-up edge cases would otherwise mislead.
                 if ( $pct >= 100 ) {

@@ -87,12 +87,13 @@ class Transleti_Activator {
             original longtext NOT NULL,
             translated longtext,
             status tinyint(2) DEFAULT 0,
+            attempts tinyint(2) NOT NULL DEFAULT 0,
             block_type tinyint(2) DEFAULT 0,
             original_id bigint(20) DEFAULT NULL,
             created_at timestamp DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             INDEX idx_original (original(100)),
-            INDEX idx_status (status),
+            INDEX idx_status_attempts (status, attempts),
             INDEX idx_block_type (block_type)
         ) {$charset_collate};";
 
@@ -183,6 +184,27 @@ class Transleti_Activator {
                 continue;
             }
             $wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN attempts tinyint(2) NOT NULL DEFAULT 0, ADD INDEX idx_status_attempts (status, attempts)" );
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
+    }
+
+    /**
+     * Add the `attempts` column to existing dictionary tables (created before
+     * v1.9.22). Idempotent — skips tables that already have the column.
+     */
+    public static function add_attempts_column_to_dictionary_tables(): void {
+        global $wpdb;
+        // Idempotent migration run only on plugin upgrade — schema changes here are intentional.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
+        $tables = $wpdb->get_col(
+            $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'transleti_dictionary_%' )
+        );
+        foreach ( $tables as $table ) {
+            $has = $wpdb->get_var( "SHOW COLUMNS FROM `{$table}` LIKE 'attempts'" );
+            if ( $has ) {
+                continue;
+            }
+            $wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN attempts tinyint(2) NOT NULL DEFAULT 0 AFTER status, ADD INDEX idx_status_attempts (status, attempts)" );
         }
         // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
     }
