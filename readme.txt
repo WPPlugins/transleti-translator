@@ -1,29 +1,36 @@
 === Transleti Translator ===
 Contributors: transleti, grupobouso
-Tags: translation, multilingual, hreflang, automatic-translation, woocommerce
+Tags: translation, multilingual, hreflang, unlimited-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.22
+Stable tag: 1.9.23
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Automatic WordPress translation with a 7-day free trial — parallel multilingual batches, hreflang sitemap and a visual translation editor.
+Free multilingual WordPress plugin — translate manually for free, or unlock unlimited automatic translation with a 7-day trial (no card required).
 
 == Description ==
 
-**Try the full plugin free for 7 days.** A payment method is required to start the trial, but you are not charged during the trial period and you can cancel anytime before it ends with no charge.
+**The plugin is 100% free and GPL.** You can run a fully multilingual WordPress site with manual translations, hreflang sitemap, language switcher and slug translation without ever paying anything or connecting to an external service.
 
-Transleti Translator is a WordPress translation plugin built on open-source technology. Translations run in parallel batches across all target languages at once, so a multilingual site is fully indexed in minutes rather than hours.
+If you also want automatic translation across every language at once, connect the optional Transleti API — flat-rate, unlimited words and languages, with a 7-day free trial. **No card or payment method is required to start the trial**, and **the API is optional**: the manual workflow keeps working forever, including after the trial ends, even if you never subscribe.
 
-Transleti Translator gives you a flat-rate connection to the Transleti translation API and translates posts, pages, custom post types, WooCommerce products, menus, slugs, SEO meta, and theme strings. A built-in visual editor lets you click on any text in the rendered page and refine its translation in a side-by-side panel.
+Transleti Translator handles posts, pages, custom post types, WooCommerce products, menus, slugs, SEO meta, and theme strings. A built-in visual editor lets you click on any text in the rendered page and refine its translation in a side-by-side panel — useful both for polishing automatic translations and for translating everything by hand.
+
+= Two ways to use it =
+
+* **Manual mode (free, forever)** — edit each translation directly in the WordPress post editor or via the visual front-end editor. No API key, no subscription, no external connection required. Includes the language switcher, hreflang sitemap, slug translation and 49+ pre-defined language slots.
+* **Automatic mode (optional Transleti API)** — connect an API key and the plugin fans out translations to every target language in parallel. Flat-rate, unlimited words, 7-day free trial, no card required to start. If you decide not to subscribe after the trial, the plugin keeps working in manual mode. Manual edits on top of automatic translations are preserved on re-translation.
 
 = Features =
 
-* **7-day free trial** — full access for a week. A payment method is required to start; no charge during the trial and cancel anytime with no charge.
-* **Flat-rate pricing** — single subscription, no per-word fees, no per-language tiers.
+* **Free GPL plugin** — fully functional in manual mode without any external connection or paid service.
+* **Visual translation editor** — open any front-end page in an editor frame, click on any string (titles, paragraphs, menu items, buttons, image alts) and edit its translation in a side panel with live preview.
+* **Manual translation editor** — review and refine translations directly in the WordPress post editor for every language.
+* **Optional unlimited automatic translation** — flat-rate Transleti API subscription, 7-day free trial. No card or payment method required to start the trial; if you do not subscribe, the API simply stops at day 7 and the plugin keeps working in manual mode.
+* **Parallel translation** (API mode) — requests fan out to every target language simultaneously. A site with 10 languages translates in roughly the same time as a site with 1.
 * **Built on open source** — the plugin itself is GPL, fully auditable, no proprietary lock-in.
-* **Parallel translation** — requests fan out to every target language simultaneously. A site with 10 languages translates in roughly the same time as a site with 1.
 * **Theme-agnostic** — works out of the box with Elementor, Gutenberg, classic editor, GeneratePress and any standards-compliant theme.
 * **WooCommerce ready** — translates product titles, descriptions, attributes and variations.
 
@@ -46,27 +53,44 @@ Transleti Translator gives you a flat-rate connection to the Transleti translati
 
 = How it works =
 
+**Manual mode (free):**
+
 1. Install and activate the plugin.
-2. Sign up at https://transleti.com to get your API key (7 days free, cancel anytime during the trial with no charge).
+2. Choose your default language and the target languages you want to publish.
+3. For each post / page, open the translation editor (in the post editor sidebar or via the visual front-end editor) and type the translation by hand.
+4. The language switcher, hreflang sitemap and per-language slugs work out of the box.
+
+**Automatic mode (optional API):**
+
+1. Install and activate the plugin.
+2. Sign up at https://transleti.com to get your API key (7 days free, no card required; the API stops automatically at day 7 unless you choose to subscribe).
 3. Enter your Transleti API key in the plugin settings.
 4. Choose your default language and the languages you want to publish.
 5. The plugin runs a background job that translates posts, menus, slugs and SEO meta automatically.
-6. Optionally edit any translation manually from the WordPress post editor.
+6. Optionally refine any translation manually from the WordPress post editor — your edits are preserved on re-translation.
 
 == Installation ==
 
 1. Upload the `transleti-translator` folder to `/wp-content/plugins/`, or install through the WordPress plugin installer.
 2. Activate the plugin via the *Plugins* menu in WordPress.
 3. Go to *Settings → Transleti Translator*.
-4. Enter your Transleti API key (sign up at https://transleti.com).
-5. Select your default language and target languages.
-6. Save settings — translation runs automatically in the background.
+4. Select your default language and target languages.
+5. (Optional) Enter a Transleti API key to enable automatic translation. Without a key, you can still translate every string manually from the post editor or the visual editor.
+6. Save settings.
 
 == Frequently Asked Questions ==
 
-= Is there a free trial? =
+= Do I need to pay anything to use this plugin? =
 
-Yes. New accounts get 7 days of full access when you sign up at https://transleti.com. A payment method is required to start the trial, but you are not charged during the trial period and you can cancel anytime before it ends with no charge.
+No. The plugin is free GPL software and works fully in manual mode without any external connection or paid subscription. Automatic translation is an optional add-on that uses the Transleti API.
+
+= Can I use the plugin without an API key? =
+
+Yes. Without an API key the plugin runs in manual mode: language switcher, per-language slugs, hreflang sitemap and the manual / visual translation editors all work normally. You simply type translations by hand instead of having the plugin generate them.
+
+= Is there a free trial of the automatic translation API? =
+
+Yes. New accounts get 7 days of full access when you sign up at https://transleti.com. **No card or payment method is required to start the trial.** After 7 days the API stops working unless you choose to subscribe — and even then, the plugin itself keeps working in manual mode for free, so you never lose access to your translated content.
 
 = Is the plugin really fast even with many languages? =
 
@@ -94,9 +118,9 @@ The plugin detects content changes via MD5 hashing and queues a re-translation. 
 
 == External Services ==
 
-This plugin connects to the Transleti translation API (`api.transleti.com`) to translate site content into the languages you select. This is required for the plugin to function.
+This plugin can optionally connect to the Transleti translation API (`api.transleti.com`) to translate site content automatically into the languages you select. **This connection is optional** — the plugin works in manual mode (typing translations by hand from the WordPress editor or the visual front-end editor) without contacting any external service. No external request is made unless you enter an API key in the plugin settings.
 
-**What data is sent:** the text strings to translate (post content, titles, excerpts, menu labels, slugs, SEO meta, theme strings) along with the source and target language codes and your API key.
+**What data is sent (only in automatic mode):** the text strings to translate (post content, titles, excerpts, menu labels, slugs, SEO meta, theme strings) along with the source and target language codes and your API key.
 
 **When it is sent:** when the background translation cron runs, when you save a post that needs re-translation, or when you trigger a manual translation from the settings page.
 
@@ -115,6 +139,13 @@ No personal data of site visitors is sent to the service. Only the text content 
 4. Multilingual sitemap output with hreflang alternates.
 
 == Changelog ==
+
+= 1.9.23 =
+* Fix: WooCommerce Blocks cart / checkout — product short descriptions now translate correctly. WC Blocks pre-renders the cart server-side via a hydration path that bypasses the REST response filter; the plugin now hooks `woocommerce_hydration_request_after_callbacks` so hydrated responses are translated alongside live Store API calls.
+* Fix: WooCommerce Blocks Summary truncation — product short descriptions in cart / checkout are no longer clipped to ~15 characters on locales whose WordPress translation breaks the `Word count type. Do not translate!` hint (e.g. pt_BR returning "palavras"). Both the server-side `_x()` value and the client-side `wp.i18n` translation file entry are now sanitised back to a valid value.
+* Fix: Store API translation — WC Blocks calls `/wc/store/v1/*` without a language URL prefix from the localized React bundle. The plugin now falls back to `HTTP_REFERER` to detect the visitor's current language so Store API responses match the page they were requested from.
+* Doc: readme repositioned to make clear the plugin is free and fully usable in manual mode; the Transleti API (automatic translation) is now described as optional.
+* Doc: trial messaging updated to reflect that the 7-day API trial no longer requires a card or payment method. After the trial, the API stops automatically unless you subscribe and the plugin keeps working in manual mode for free.
 
 = 1.9.22 =
 * Fix: per-language progress no longer gets stuck below 100% on mixed-script content. Dictionary rows now retire after 3 failed translation attempts (mirroring the existing gettext mechanism), so untranslatable strings stop blocking the percentage indicator.
@@ -187,6 +218,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Manual edit protection improvements.
 
 == Upgrade Notice ==
+
+= 1.9.23 =
+Fixes WooCommerce Blocks cart / checkout: product short descriptions now translate correctly and are no longer clipped after ~15 characters on locales that mistranslate the "Word count type" hint. Also clarifies that the 7-day API trial requires no card.
 
 = 1.9.22 =
 Fixes per-language progress getting stuck around 95-96% on mixed-script content (Arabic, Hebrew, Russian, Greek, Czech). Recommended for all sites with non-Latin target languages.

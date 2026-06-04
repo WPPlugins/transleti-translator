@@ -146,6 +146,35 @@ class Transleti_WC_Compat {
         // they reach the React-rendered cart / checkout UI.
         add_filter( 'rest_post_dispatch', [ $this, 'translate_rest_response' ], 10, 3 );
 
+        // WC Blocks pre-renders the cart server-side and embeds the JSON in
+        // the page HTML via Hydration::get_response_from_controller(), which
+        // calls the route handler directly and bypasses rest_post_dispatch.
+        // This filter is WC's own equivalent of rest_request_after_callbacks
+        // for hydrated responses — without it, the checkout's order summary
+        // (product name, short description, etc.) stays in source language
+        // even though follow-up REST calls translate correctly.
+        add_filter( 'woocommerce_hydration_request_after_callbacks', [ $this, 'translate_rest_response' ], 10, 3 );
+
+        // Defensive fix for WC Blocks product description truncation: the
+        // Summary component (cart.js / checkout.js) compares
+        // `wordCountType === 'words'` in the browser to decide word- vs
+        // character-based truncation. The string comes from
+        // _x('words', 'Word count type. Do not translate!', ...).
+        // Several locales (e.g. pt_BR → 'palavras') mistranslate it despite
+        // the "Do not translate!" hint; any non-literal value falls into
+        // the character branch and clips short_description to ~15 chars
+        // (e.g. "Esta licença de a…").
+        //
+        // WC Blocks reads this value two ways, so both must be guarded:
+        //   1. Server-side via _x() in AbstractBlock::get_settings_data()
+        //      → 'woocommerce' domain. Caught by gettext_with_context.
+        //   2. Client-side via @wordpress/i18n in scripts that ship their
+        //      own translation .json under wp-content/languages/
+        //      → 'default' / 'woocommerce' domains. Caught by stripping
+        //      the entry from the JSON before wp.i18n.setLocaleData().
+        add_filter( 'gettext_with_context', [ $this, 'force_valid_word_count_type_gettext' ], 999, 4 );
+        add_filter( 'load_script_translations', [ $this, 'force_valid_word_count_type_json' ], 10, 4 );
+
         // Save the visitor's current language onto the order so transactional
         // emails (sent later, possibly from cron) can switch locale to it.
         add_action( 'woocommerce_checkout_create_order',                              [ $this, 'save_order_language' ], 10, 2 );
@@ -384,12 +413,35 @@ class Transleti_WC_Compat {
         if ( ! $response instanceof WP_REST_Response ) {
             return $response;
         }
-        if ( empty( $transleti_current_language ) || $transleti_current_language === ( $this->settings['default_language'] ?? '' ) ) {
-            return $response;
-        }
 
         $route = is_object( $request ) && method_exists( $request, 'get_route' ) ? (string) $request->get_route() : '';
         if ( strpos( $route, '/wc/store/v1/' ) !== 0 ) {
+            return $response;
+        }
+
+        // WC Blocks (cart / checkout) calls /wp-json/wc/store/v1/* via
+        // wpApiSettings.root, which has no language prefix even when the
+        // visitor is on /pt-br/finalizar-compra/. strip_lang_prefix_from_request()
+        // only fires when the REST URL itself carries the prefix, so on those
+        // calls $transleti_current_language is empty and the response would go
+        // back in source language. Resolve it from HTTP_REFERER, mirroring
+        // start_ajax_output_buffer() in class-translation-render.php.
+        if ( empty( $transleti_current_language ) ) {
+            $referer = isset( $_SERVER['HTTP_REFERER'] )
+                ? esc_url_raw( wp_unslash( $_SERVER['HTTP_REFERER'] ) )
+                : '';
+            if ( $referer !== '' && strpos( $referer, '/wp-admin/' ) === false ) {
+                $url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
+                if ( $url_converter ) {
+                    $lang = $url_converter->get_lang_from_url_string( $referer );
+                    if ( ! empty( $lang ) ) {
+                        $transleti_current_language = $lang;
+                    }
+                }
+            }
+        }
+
+        if ( empty( $transleti_current_language ) || $transleti_current_language === ( $this->settings['default_language'] ?? '' ) ) {
             return $response;
         }
 
@@ -431,6 +483,61 @@ class Transleti_WC_Compat {
 
         $response->set_data( $data );
         return $response;
+    }
+
+    /**
+     * Server-side guard: WC Blocks calls _x('words', 'Word count type. Do not
+     * translate!', 'woocommerce') in AbstractBlock::get_settings_data() and
+     * passes the result as 'wordCountType' to the JS Summary component.
+     */
+    public function force_valid_word_count_type_gettext( $translation, $text, $context, $domain ) {
+        if ( 'Word count type. Do not translate!' !== $context ) {
+            return $translation;
+        }
+        if ( 'words' !== $text ) {
+            return $translation;
+        }
+        if ( ! in_array( $translation, [ 'words', 'characters_excluding_spaces', 'characters_including_spaces' ], true ) ) {
+            return 'words';
+        }
+        return $translation;
+    }
+
+    /**
+     * Client-side guard: some WC Blocks bundles read 'words' directly via
+     * @wordpress/i18n _x() from a per-locale .json file. Strip the bad entry
+     * so wp.i18n.setLocaleData() never receives it and JS falls back to the
+     * source key 'words'.
+     */
+    public function force_valid_word_count_type_json( $translations, $file, $handle, $domain ) {
+        if ( ! is_string( $translations ) || $translations === '' ) {
+            return $translations;
+        }
+        // Quick pre-check on the raw JSON: \u0004 here is the literal six-char
+        // escape sequence as stored on disk by WP's script-translation writer.
+        if ( strpos( $translations, 'Word count type. Do not translate!\u0004words' ) === false ) {
+            return $translations;
+        }
+        $data = json_decode( $translations, true );
+        if ( ! is_array( $data ) || ! isset( $data['locale_data'] ) || ! is_array( $data['locale_data'] ) ) {
+            return $translations;
+        }
+        // After json_decode the escape becomes an actual EOT byte (0x04).
+        $key     = "Word count type. Do not translate!\x04words";
+        $allowed = [ 'words', 'characters_excluding_spaces', 'characters_including_spaces' ];
+        foreach ( $data['locale_data'] as $messages_domain => &$messages ) {
+            if ( ! is_array( $messages ) || ! isset( $messages[ $key ] ) ) {
+                continue;
+            }
+            $value = $messages[ $key ];
+            $first = is_array( $value ) ? reset( $value ) : $value;
+            if ( ! in_array( $first, $allowed, true ) ) {
+                unset( $messages[ $key ] );
+            }
+        }
+        unset( $messages );
+        $encoded = wp_json_encode( $data );
+        return ( false === $encoded ) ? $translations : $encoded;
     }
 
     /**
