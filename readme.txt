@@ -4,7 +4,7 @@ Tags: translation, multilingual, hreflang, unlimited-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.23
+Stable tag: 1.9.24
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -133,12 +133,21 @@ No personal data of site visitors is sent to the service. Only the text content 
 
 == Screenshots ==
 
-1. Settings page — connect to the Transleti API and choose languages.
-2. Visual translation editor — edit translations on the front-end.
-3. Language switcher — flag, dropdown or text styles.
-4. Multilingual sitemap output with hreflang alternates.
+1. General settings — configure default language, URL structure, hreflang, slug translation and the external cron service.
+2. Languages — add up to 49 target languages with custom slugs and per-language publish toggles.
+3. Machine Translation — connect to the Transleti / LibreTranslate API and define words or phrases that must stay untranslated.
+4. Language Switcher — floating selector, [transleti-switcher] shortcode and automatic navigation menu integration with flags, dropdowns or text styles.
+5. Translation Process — per-language progress bars showing machine and human-reviewed translation counts.
+6. Translations — review and edit every translated string per language; "Human reviewed" edits are never overwritten by auto-translation.
+7. Images — replace logos, infographics or any image with a localized version per language.
+8. Support — send a diagnostic report to Transleti with environment info, plugin settings and recent debug log lines.
+9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.24 =
+* UI: fixed vertical alignment of dashicons inside admin buttons on the plugin settings page.
+* Doc: refreshed screenshots and captions for every plugin tab on the WordPress.org listing.
 
 = 1.9.23 =
 * Fix: WooCommerce Blocks cart / checkout — product short descriptions now translate correctly. WC Blocks pre-renders the cart server-side via a hydration path that bypasses the REST response filter; the plugin now hooks `woocommerce_hydration_request_after_callbacks` so hydrated responses are translated alongside live Store API calls.

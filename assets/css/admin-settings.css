@@ -971,3 +971,7 @@ body .wrap.transleti-settings-wrap,
     border: 1px solid var(--transleti-border);
     border-radius: 3px;
 }
+
+.transleti-image-delete-btn .dashicons {
+    margin-top: -8px;
+}
