@@ -4,7 +4,7 @@ Tags: translation, multilingual, hreflang, unlimited-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.24
+Stable tag: 1.9.25
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -31,7 +31,7 @@ Transleti Translator handles posts, pages, custom post types, WooCommerce produc
 * **Optional unlimited automatic translation** — flat-rate Transleti API subscription, 7-day free trial. No card or payment method required to start the trial; if you do not subscribe, the API simply stops at day 7 and the plugin keeps working in manual mode.
 * **Parallel translation** (API mode) — requests fan out to every target language simultaneously. A site with 10 languages translates in roughly the same time as a site with 1.
 * **Built on open source** — the plugin itself is GPL, fully auditable, no proprietary lock-in.
-* **Theme-agnostic** — works out of the box with Elementor, Gutenberg, classic editor, GeneratePress and any standards-compliant theme.
+* **Theme &amp; builder-agnostic** — works out of the box with Elementor, Divi, Gutenberg, classic editor, GeneratePress and any standards-compliant theme.
 * **WooCommerce ready** — translates product titles, descriptions, attributes and variations.
 
 = Key features =
@@ -100,9 +100,9 @@ Yes. Translation requests for every target language are fanned out in parallel, 
 
 Yes. Product titles, descriptions, short descriptions, attributes and variations are all translated automatically.
 
-= Does it support Elementor, Gutenberg and the classic editor? =
+= Does it support Elementor, Divi, Gutenberg and the classic editor? =
 
-Yes. Elementor pages translate the underlying `_elementor_data` JSON; Gutenberg parses blocks and translates innerHTML and block attributes; classic posts translate `post_content` directly.
+Yes. Elementor pages translate the underlying `_elementor_data` JSON; Divi pages translate the `et_pb_*` shortcode content and text attributes (headings, buttons, CTAs, blurbs, tabs and more); Gutenberg parses blocks and translates innerHTML and block attributes; classic posts translate `post_content` directly.
 
 = Will Google index the translated pages correctly? =
 
@@ -144,6 +144,11 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.25 =
+* SEO: the real composite page title (`Post - Site - Tagline`), og:title and meta description are now fetched from the rendered page and translated proactively in the background batch, before the first visit — so search engines and social previews never see an English title on a translated page. A render-side gate holds a secondary-language page at 503 while its `<title>` is still untranslated, with a fail-open grace period so a title that never translates can't strand the page.
+* Fix: homepage redirect loop on sites served over both www and non-www. Automatic language detection now reads the visitor's current language from a host-agnostic signal instead of the rewritten request URI, so `www.` secondary-language pages no longer bounce in a redirect loop.
+* Fix: cookie-consent notice mistranslated in Urdu (ur) — the translation engine rendered "cookies" as پکوان ("food dishes"). A per-language term lock now forces the correct word (کوکیز) so the notice translates correctly, with a safeguard that falls back cleanly if the engine corrupts the protected term.
 
 = 1.9.24 =
 * UI: fixed vertical alignment of dashicons inside admin buttons on the plugin settings page.

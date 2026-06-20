@@ -1128,6 +1128,17 @@ class Transleti_Batch_Translator {
         if ( ! $is_template_cpt && $description !== '' ) {
             $seo_strings['desc'] = $description;
         }
+        // Proactively pull the page's REAL rendered SEO strings (composite
+        // <title>, og:title, meta description) so they translate and gate the
+        // hash BEFORE any visit. See fetch_rendered_seo_strings().
+        if ( ! $is_template_cpt ) {
+            $__ri = 0;
+            foreach ( $this->fetch_rendered_seo_strings( $post ) as $rs ) {
+                if ( ! in_array( $rs, $seo_strings, true ) ) {
+                    $seo_strings[ 'rendered_' . $__ri++ ] = $rs;
+                }
+            }
+        }
 
         $seo_ok = true;
         if ( ! empty( $seo_strings ) ) {
@@ -1275,6 +1286,16 @@ class Transleti_Batch_Translator {
         if ( ! $is_template_cpt && $description !== '' ) {
             $seo_strings[] = $description;
         }
+        // Proactively pull the page's REAL rendered SEO strings (composite
+        // <title>, og:title, meta description) so they translate and gate the
+        // hash BEFORE any visit. See fetch_rendered_seo_strings().
+        if ( ! $is_template_cpt ) {
+            foreach ( $this->fetch_rendered_seo_strings( $post ) as $rs ) {
+                if ( ! in_array( $rs, $seo_strings, true ) ) {
+                    $seo_strings[] = $rs;
+                }
+            }
+        }
 
         // Track per-lang state through the two parallel passes.
         $state = []; // lang => [ 'sk', 'iso', 'count', 'seo_ok', 'body_ok' ]
@@ -1377,6 +1398,81 @@ class Transleti_Batch_Translator {
             $finalized[ $info['sk'] ] = $info['count'];
         }
         return $finalized;
+    }
+
+    /**
+     * Fetch a post's REAL rendered SEO strings — the composite <title>
+     * ("Post - Site - Tagline"), og:title and meta description that the SEO
+     * plugin/theme only builds inside a real front-end request (there is no
+     * reliable in-process shortcut: wp_get_document_title() in cron yields WP's
+     * default separator, not the plugin's). One server-side GET of the post's
+     * default-language permalink (language-independent, no render) gives the
+     * English source strings, which the per-language SEO pass then translates —
+     * proactively, so a page is never served with an untranslated <title> and
+     * no visit is needed to discover it. Result cached in post meta keyed on
+     * post_modified + site name, so it refetches only when the post changes.
+     *
+     * @return string[]  Unique non-empty source strings, or [] on any failure
+     *                   (caller simply doesn't gate on them this tick).
+     */
+    private function fetch_rendered_seo_strings( \WP_Post $post ): array {
+        static $runtime = [];
+        if ( array_key_exists( $post->ID, $runtime ) ) {
+            return $runtime[ $post->ID ];
+        }
+
+        $meta_key = '_transleti_seo_rendered';
+        $sig      = md5( (string) $post->post_modified_gmt . '|' . (string) get_bloginfo( 'name' ) );
+        $cached   = get_post_meta( $post->ID, $meta_key, true );
+        if ( is_array( $cached ) && ( $cached['sig'] ?? '' ) === $sig && isset( $cached['strings'] ) && is_array( $cached['strings'] ) ) {
+            return $runtime[ $post->ID ] = $cached['strings'];
+        }
+
+        $runtime[ $post->ID ] = [];
+
+        $url = get_permalink( $post );
+        if ( ! $url ) {
+            return [];
+        }
+
+        // Transleti-Batch UA makes the SEO gate skip (should_skip_gate), so the
+        // fetch is never itself turned into a 503 pending page.
+        $resp = wp_remote_get( $url, [
+            'timeout'     => 12,
+            'redirection' => 2,
+            'sslverify'   => false,
+            'user-agent'  => 'Transleti-Batch/1.0',
+        ] );
+        if ( is_wp_error( $resp ) || (int) wp_remote_retrieve_response_code( $resp ) !== 200 ) {
+            return [];
+        }
+        $body = (string) wp_remote_retrieve_body( $resp );
+        if ( $body === '' ) {
+            return [];
+        }
+
+        $out = [];
+        if ( preg_match( '/<title[^>]*>(.*?)<\/title>/is', $body, $m ) ) {
+            $out[] = html_entity_decode( $m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+        }
+        $meta_patterns = [
+            '/<meta[^>]+property=["\']og:title["\'][^>]+content=["\'](.*?)["\']/is',
+            '/<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']/is',
+            '/<meta[^>]+property=["\']og:description["\'][^>]+content=["\'](.*?)["\']/is',
+        ];
+        foreach ( $meta_patterns as $pat ) {
+            if ( preg_match( $pat, $body, $mm ) ) {
+                $out[] = html_entity_decode( $mm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+            }
+        }
+
+        $out = array_values( array_unique( array_filter(
+            array_map( 'trim', $out ),
+            static fn( $x ) => $x !== '' && preg_match( '/\p{L}/u', $x )
+        ) ) );
+
+        update_post_meta( $post->ID, $meta_key, [ 'sig' => $sig, 'strings' => $out ] );
+        return $runtime[ $post->ID ] = $out;
     }
 
     /**

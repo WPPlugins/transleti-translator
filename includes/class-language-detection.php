@@ -55,14 +55,27 @@ class Transleti_Language_Detection {
             ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) )
             : '/';
 
-        // Skip if user is already on a non-default language page
         $url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
-        if ( $url_converter ) {
-            $current_lang = $url_converter->get_lang_from_url_string( $request_uri );
-            if ( $current_lang && $current_lang !== $this->settings['default_language'] ) {
-                $this->set_cookie();
-                return;
-            }
+
+        // Skip if the visitor is already on a non-default language page.
+        //
+        // We read the current language from the global that
+        // strip_lang_prefix_from_request() set on init, NOT from REQUEST_URI:
+        // by the time template_redirect fires, that function has already
+        // rewritten $_SERVER['REQUEST_URI'] from /es/ to / (stripping the
+        // language prefix). Re-parsing the stripped URI would always return the
+        // default language, so the detector would treat /es/ as the default
+        // homepage and redirect it to /es/ again — an infinite loop that was
+        // only broken by the redirect cookie. That cookie is unreliable across
+        // the www → non-www 301 (different cookie host), which is why
+        // www.transleti.com looped. The global is host-agnostic and accurate.
+        global $transleti_current_language;
+        if (
+            ! empty( $transleti_current_language )
+            && $transleti_current_language !== $this->settings['default_language']
+        ) {
+            $this->set_cookie();
+            return;
         }
 
         // Only redirect on the homepage or if no specific page is requested
@@ -85,7 +98,21 @@ class Transleti_Language_Detection {
         // Redirect to detected language homepage
         $slug = $this->settings['url_slugs'][ $detected ] ?? '';
         if ( ! empty( $slug ) ) {
-            $redirect_url = home_url( '/' . $slug . '/' );
+            // Build the target through the URL converter rather than home_url().
+            // home_url() is filtered by add_language_to_home_url(), which prefixes
+            // the CURRENT language's slug. When add_subdirectory_to_default = yes,
+            // the default-language prefix (e.g. /en/) gets prepended to our path,
+            // turning home_url('/es/') into /en/es/. get_url_for_language() uses the
+            // raw home option (get_abs_home) and strips any existing language slug,
+            // so it returns the correct /es/ regardless of the subdirectory setting.
+            if ( $url_converter ) {
+                $redirect_url = $url_converter->get_url_for_language(
+                    $detected,
+                    trailingslashit( $url_converter->get_abs_home() )
+                );
+            } else {
+                $redirect_url = home_url( '/' . $slug . '/' );
+            }
             // Tell caches/CDNs the response varies by browser language, so
             // they don't serve a 302 → /en/ to a user whose browser is /fr/.
             if ( ! headers_sent() ) {

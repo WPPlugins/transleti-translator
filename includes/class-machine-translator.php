@@ -118,7 +118,8 @@ class Transleti_Machine_Translator {
                     // garbage token instead. Fall through to the brand-isolation
                     // retry which translates segments around the brand instead
                     // of relying on placeholder survival.
-                    $dnt_ok = $this->dnt_words_preserved( $protected[ $original_key ], $translated );
+                    $dnt_ok = $this->dnt_words_preserved( $protected[ $original_key ], $translated )
+                            && $this->glossary_intact( $translated );
 
                     // Hallucination guard: LT (Argos) sometimes returns
                     // Latin-script output for non-Latin targets. When that
@@ -281,7 +282,8 @@ class Transleti_Machine_Translator {
                     $t = $original;
                 }
                 $lang_iso = $languages ? $languages->get_iso_code( $req['lang'] ) : substr( $req['lang'], 0, 2 );
-                $dnt_ok   = $this->dnt_words_preserved( $req['protected'][ $idx ], $t );
+                $dnt_ok   = $this->dnt_words_preserved( $req['protected'][ $idx ], $t )
+                          && $this->glossary_intact( $t );
                 if ( ! $dnt_ok || ! $this->translation_uses_target_script( $original, $t, $lang_iso ) ) {
                     // Brand-isolation retry: split on separators and translate
                     // segments individually. Recovers cases like Hebrew/Arabic
@@ -479,6 +481,7 @@ class Transleti_Machine_Translator {
             'entities'   => [],
             'shortcodes' => [],
             'dnt'        => [],
+            'glossary'   => [],
             'cdata'      => null,
         ];
 
@@ -501,6 +504,32 @@ class Transleti_Machine_Translator {
                 if ( strpos( $protected['text'], $word ) !== false ) {
                     $protected['dnt'][ $placeholder ] = $word;
                     $protected['text'] = str_replace( $word, $placeholder, $protected['text'] );
+                }
+            }
+        }
+
+        // 1b. Force-translate glossary terms. Low-resource Argos models
+        //     mistranslate a handful of tech terms badly: Urdu rendered
+        //     "cookies" as پکوان ("food dishes"), so the cookie-consent banner
+        //     read as if it were about food. We isolate the term behind a
+        //     GLPH placeholder (which the model passes through untouched, the
+        //     same way it preserves DNTPH) and substitute the correct target
+        //     word on restore, guaranteeing the right term every time instead
+        //     of trusting the model. Plurals are matched before singulars via
+        //     longest-key-first ordering in get_glossary().
+        if ( $target_iso !== '' ) {
+            $glossary = $this->get_glossary( $target_iso );
+            if ( ! empty( $glossary ) ) {
+                $gl_index = 0;
+                foreach ( $glossary as $source_term => $target_term ) {
+                    // Unicode word-boundary match, case-insensitive. The script
+                    // these glossaries target is caseless, so casing is moot.
+                    $pattern = '/(?<![\p{L}\p{N}])' . preg_quote( $source_term, '/' ) . '(?![\p{L}\p{N}])/iu';
+                    if ( preg_match( $pattern, $protected['text'] ) ) {
+                        $placeholder = 'GLPH' . $gl_index++;
+                        $protected['glossary'][ $placeholder ] = $target_term;
+                        $protected['text'] = preg_replace( $pattern, $placeholder, $protected['text'] );
+                    }
                 }
             }
         }
@@ -634,6 +663,15 @@ class Transleti_Machine_Translator {
             );
         }
 
+        // Swap forced-glossary placeholders for the correct target-language term.
+        if ( ! empty( $protected_data['glossary'] ) ) {
+            $translated = str_replace(
+                array_keys( $protected_data['glossary'] ),
+                array_values( $protected_data['glossary'] ),
+                $translated
+            );
+        }
+
         // Re-wrap CDATA if it was stripped during protection (feed entries).
         if ( ! empty( $protected_data['cdata'] ) ) {
             $translated = '<![CDATA[' . $translated . ']]>';
@@ -713,6 +751,65 @@ class Transleti_Machine_Translator {
             }
         }
         return true;
+    }
+
+    /**
+     * Forced-translation glossary, keyed by target ISO base.
+     *
+     * Some Argos models mistranslate common web/tech terms so badly the
+     * meaning flips — Urdu turned "cookies" into پکوان ("food dishes"),
+     * making the cookie-consent banner read as if it were about food. For
+     * these we override the model with the correct term. Keep the list small
+     * and language-specific: only add a term once a real mistranslation is
+     * confirmed for that language. Site owners can extend via the
+     * `transleti_translation_glossary` filter.
+     *
+     * Returned longest source-term first so plurals ("cookies") are matched
+     * and replaced before singulars ("cookie").
+     */
+    private function get_glossary( string $target_iso ): array {
+        static $cache = [];
+        if ( isset( $cache[ $target_iso ] ) ) {
+            return $cache[ $target_iso ];
+        }
+
+        $map = [
+            'ur' => [
+                'cookies' => 'کوکیز',
+                'cookie'  => 'کوکی',
+            ],
+        ];
+
+        $glossary = $map[ $target_iso ] ?? [];
+
+        /**
+         * Filter: extend or override the forced-translation glossary.
+         *
+         * @param array  $glossary   [ source_term => target_term ] map.
+         * @param string $target_iso Target ISO base (e.g. 'ur').
+         */
+        $glossary = (array) apply_filters( 'transleti_translation_glossary', $glossary, $target_iso );
+
+        uksort(
+            $glossary,
+            static function ( $a, $b ) {
+                return mb_strlen( (string) $b ) - mb_strlen( (string) $a );
+            }
+        );
+
+        $cache[ $target_iso ] = $glossary;
+        return $glossary;
+    }
+
+    /**
+     * Detect a mangled glossary placeholder. If LT corrupted a GLPH token
+     * (as Thai does with DNTPH) restore_special_content() can't swap the
+     * forced term back in, leaving a literal "GLPH3" in the output. Treat
+     * that as a failed translation so the caller falls back rather than
+     * rendering garbage.
+     */
+    private function glossary_intact( string $translated ): bool {
+        return ! preg_match( '/GLPH\d+/', $translated );
     }
 
     private function placeholders_preserved( string $original, string $translated ): bool {

@@ -137,12 +137,74 @@ class Transleti_Seo_Gate {
         while ( ob_get_level() > 0 ) {
             ob_end_clean();
         }
+        $this->send_pending_headers();
+        // build_pending_page() returns a complete HTML document whose every dynamic
+        // value is escaped at build time (esc_html()/esc_attr()); running the whole
+        // document through an escaper here would corrupt the markup.
+        echo $this->build_pending_page( $post, $current_lang, $default_lang ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+    }
 
+    /**
+     * Emit the 503 pending-page response headers. Public so the render layer
+     * (which detects an untranslated <title> mid-output-buffer) reuses the exact
+     * same headers instead of duplicating them.
+     */
+    public function send_pending_headers(): void {
         status_header( 503 );
         header( 'Retry-After: 3600' );
         header( 'Content-Type: text/html; charset=utf-8' );
         header( 'X-Robots-Tag: noindex, nofollow' );
+    }
 
+    /**
+     * Whether the current request is one the gate protects: secondary language,
+     * not a skip case (CLI/AJAX/POST/editor/localhost/batch), and either a
+     * singular non-WC/non-template page or a home/archive/search route. The
+     * render layer calls this to decide whether an untranslated <title> should
+     * convert the response into the 503 pending page.
+     */
+    public function is_gateable_request(): bool {
+        global $transleti_current_language;
+        if ( is_admin() ) {
+            return false;
+        }
+        if ( empty( $transleti_current_language ) || $transleti_current_language === $this->settings['default_language'] ) {
+            return false;
+        }
+        if ( $this->should_skip_gate() ) {
+            return false;
+        }
+        if ( is_singular() ) {
+            global $post;
+            if ( ! $post ) {
+                return false;
+            }
+            if ( $this->is_wc_system_page( $post->ID ) ) {
+                return false;
+            }
+            if ( in_array( $post->post_type, [ 'gp_elements', 'wp_block', 'elementor_library' ], true ) ) {
+                return false;
+            }
+            return true;
+        }
+        return is_home() || is_front_page() || is_archive() || is_search();
+    }
+
+    /**
+     * Emit pending headers and RETURN the pending-page HTML (no buffer teardown,
+     * no exit) so the render output-buffer callback can return it as the body.
+     */
+    public function pending_response_html( ?\WP_Post $post ): string {
+        global $transleti_current_language;
+        $this->send_pending_headers();
+        return $this->build_pending_page( $post, $transleti_current_language, $this->settings['default_language'] );
+    }
+
+    /**
+     * Build the pending-page HTML as a string. Extracted from render_pending_page
+     * so the template_redirect gate and the render layer emit an identical page.
+     */
+    public function build_pending_page( ?\WP_Post $post, string $current_lang, string $default_lang ): string {
         $current_request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
 
         $site_base = site_url();
@@ -200,6 +262,7 @@ class Transleti_Seo_Gate {
 
         $lang_prefix = strtolower( substr( $current_lang, 0, 2 ) );
         $is_rtl      = in_array( $lang_prefix, [ 'he', 'ar', 'fa', 'ur' ], true );
+        ob_start();
         ?>
 <!DOCTYPE html>
 <html lang="<?php echo esc_attr( $lang_prefix ); ?>"<?php echo $is_rtl ? ' dir="rtl"' : ''; ?> translate="no" class="notranslate">
@@ -236,6 +299,7 @@ class Transleti_Seo_Gate {
 </body>
 </html>
         <?php
+        return ob_get_clean();
     }
 
     private function should_skip_gate(): bool {

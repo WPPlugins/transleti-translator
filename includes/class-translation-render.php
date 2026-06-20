@@ -9,6 +9,11 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Transleti_Translation_Render {
 
+    // Fail-open grace for the render-side <title> gate (seconds): hold the page
+    // at 503 this long after first detecting an untranslated <title>, then serve
+    // anyway so a title that never translates cannot strand the page forever.
+    private const TITLE_GATE_GRACE = 1800;
+
     private array $settings;
     private ?Transleti_Query $query = null;
     private ?Transleti_Machine_Translator $mt = null;
@@ -231,6 +236,32 @@ class Transleti_Translation_Render {
         // Check if we're in editor preview mode
         $is_preview = Transleti_Translation_Editor::is_preview_mode();
 
+        // Render-side SEO title gate. The hash-based gate (class-seo-gate.php)
+        // proves post_title/body are translated, but the real <title> is a
+        // composite ("Post - Site - Tagline") only knowable here at render time.
+        // If it came back a cache miss on a gateable secondary-language page,
+        // serve the 503 pending page instead of leaking an English <title> to
+        // bots. process_strings() above already registered it for the batch.
+        if ( ! $is_preview ) {
+            $title_idx = null;
+            foreach ( $nodes_map as $ti => $node_info ) {
+                if ( $node_info['type'] === 'title' ) {
+                    $title_idx = $ti;
+                    break;
+                }
+            }
+            if ( $title_idx !== null && ! isset( $translated[ $title_idx ] ) ) {
+                $seo_gate = Transleti_Core::get_instance()->get_component( 'seo_gate' );
+                if ( $seo_gate
+                    && method_exists( $seo_gate, 'is_gateable_request' )
+                    && $seo_gate->is_gateable_request()
+                    && $this->title_gate_hold( $translatable[ $title_idx ], $transleti_current_language ) ) {
+                    global $post;
+                    return $seo_gate->pending_response_html( ( is_singular() && $post ) ? $post : null );
+                }
+            }
+        }
+
         // Replace strings in DOM
         foreach ( $nodes_map as $i => $node_info ) {
             $translation = $translated[ $i ] ?? null;
@@ -363,6 +394,23 @@ class Transleti_Translation_Render {
         }
 
         return $translated;
+    }
+
+    /**
+     * Fail-open grace decision for the render-side <title> gate. Returns true =
+     * hold (serve 503), false = give up and serve the page anyway. Keyed by the
+     * title string so it is independent of the URL that surfaced it; the
+     * transient TTL exceeds the grace window so the first-seen timestamp lives
+     * through it.
+     */
+    private function title_gate_hold( string $title, string $lang_code ): bool {
+        $tkey  = 'transleti_title_pending_' . md5( $lang_code . '|' . $title );
+        $since = (int) get_transient( $tkey );
+        if ( $since === 0 ) {
+            set_transient( $tkey, time(), self::TITLE_GATE_GRACE + 600 );
+            return true;
+        }
+        return ( time() - $since ) <= self::TITLE_GATE_GRACE;
     }
 
     /**
