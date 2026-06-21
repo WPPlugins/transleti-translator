@@ -1,14 +1,14 @@
-=== Transleti Translator ===
+=== Transleti Translator – Multilingual & Automatic Translation ===
 Contributors: transleti, grupobouso
-Tags: translation, multilingual, hreflang, unlimited-translation, woocommerce
+Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.25
+Stable tag: 1.9.26
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Free multilingual WordPress plugin — translate manually for free, or unlock unlimited automatic translation with a 7-day trial (no card required).
+Translate WordPress into 49 languages — free manual mode, or unlimited automatic translation with a 7-day trial (no card required).
 
 == Description ==
 
@@ -144,6 +144,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.26 =
+* Doc: improved the WordPress.org listing title, tags and short description for better discoverability (no functional changes).
 
 = 1.9.25 =
 * SEO: the real composite page title (`Post - Site - Tagline`), og:title and meta description are now fetched from the rendered page and translated proactively in the background batch, before the first visit — so search engines and social previews never see an English title on a translated page. A render-side gate holds a secondary-language page at 503 while its `<title>` is still untranslated, with a fail-open grace period so a title that never translates can't strand the page.
