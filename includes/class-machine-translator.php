@@ -174,7 +174,7 @@ class Transleti_Machine_Translator {
      * @param string $source_lang      Source language locale
      * @return array [ lang_locale => [ original_string => translated_string ] ]
      */
-    public function translate_multi_lang( array $strings_by_lang, string $source_lang ): array {
+    public function translate_multi_lang( array $strings_by_lang, string $source_lang, ?array &$responded = null ): array {
         if ( empty( $strings_by_lang ) || ! $this->is_available() ) {
             return [];
         }
@@ -268,6 +268,20 @@ class Transleti_Machine_Translator {
             $data = json_decode( $response->body, true );
             if ( ! isset( $data['translatedText'] ) ) {
                 continue;
+            }
+
+            // This chunk got a usable HTTP response: record every original it
+            // covered as "responded". Lets the caller tell a real per-string
+            // rejection (LT replied, string dropped by guards) from a transient
+            // request failure (timeout / 5xx, where the chunk is absent here) —
+            // only the former should ever count toward LT_FAILED.
+            if ( $responded !== null ) {
+                $r_end = $req['offset'] + $req['chunk_size'];
+                for ( $r_j = $req['offset']; $r_j < $r_end; $r_j++ ) {
+                    if ( isset( $req['originals'][ $r_j ] ) ) {
+                        $responded[ $req['lang'] ][ $req['originals'][ $r_j ] ] = true;
+                    }
+                }
             }
 
             $translated_arr = (array) $data['translatedText'];

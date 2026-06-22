@@ -527,7 +527,17 @@ class Transleti_Seo_Pack {
     /**
      * RankMath: add hreflang to sitemap URLs.
      */
-    public function rankmath_sitemap_url( string $output, string $url ): string {
+    public function rankmath_sitemap_url( string $output, $url ): string {
+        // RankMath passes the second arg as an array on recent versions
+        // (loc/url keys); older versions passed a string. Accept both, like
+        // seopress_sitemap_url() — declaring `string $url` here caused a fatal
+        // TypeError ("array given") that broke the RankMath sitemap.
+        if ( is_array( $url ) ) {
+            $url = (string) ( $url['loc'] ?? $url['url'] ?? '' );
+        }
+        if ( ! is_string( $url ) || $url === '' ) {
+            return $output;
+        }
         return $this->yoast_sitemap_url( $output, $url ); // Same format
     }
 

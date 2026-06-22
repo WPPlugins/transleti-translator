@@ -306,6 +306,17 @@ class Transleti_Translation_Render {
             }
         }
 
+        // SEO head backstop. RankMath/SEO plugins build the <title> and the
+        // theme prints <html lang> during wp_head, when the target-language
+        // context may not yet be active on some hosts (page cache / hook
+        // timing) — leaving an empty <title> and lang="en" on a translated
+        // page even though the body translates fine here. This output buffer
+        // always runs with the correct language, so repair both now.
+        if ( ! $is_preview ) {
+            $this->fix_document_language( $dom );
+            $this->backfill_empty_title( $dom, $xpath, $transleti_current_language );
+        }
+
         // Handle links — add language prefix
         if ( $this->settings['force_language_to_links'] === 'yes' ) {
             $this->force_language_to_links( $dom, $xpath );
@@ -546,6 +557,104 @@ class Transleti_Translation_Render {
                 }
             }
         }
+    }
+
+    /**
+     * Force <html lang> to the current language. Themes print this via
+     * language_attributes() during wp_head; if the language context wasn't
+     * active then, it stays the site default (e.g. "en-US") on translated
+     * pages. The buffer always has the right language, so fix it here.
+     */
+    private function fix_document_language( DOMDocument $dom ): void {
+        global $transleti_current_language;
+        if ( empty( $transleti_current_language ) ) {
+            return;
+        }
+        $html = $dom->getElementsByTagName( 'html' )->item( 0 );
+        if ( ! $html instanceof DOMElement ) {
+            return;
+        }
+        // WP locale "es_ES" -> BCP-47 "es-ES".
+        $html->setAttribute( 'lang', str_replace( '_', '-', $transleti_current_language ) );
+    }
+
+    /**
+     * Back-fill an empty/missing <title> on a translated page. Some SEO plugins
+     * (e.g. RankMath) emit an empty <title> when the language context isn't
+     * active at wp_head time, leaving bots a blank title even though the body
+     * is translated. Rebuild it here: prefer the already-translated og:title,
+     * then derive from the queried object (singular post, blog posts page,
+     * taxonomy/post-type archive), and as a last resort use the site name so a
+     * translated page is never left with an empty <title>.
+     */
+    private function backfill_empty_title( DOMDocument $dom, DOMXPath $xpath, string $lang_code ): void {
+        $head = $dom->getElementsByTagName( 'head' )->item( 0 );
+        if ( ! $head instanceof DOMElement ) {
+            return;
+        }
+
+        $title_nodes = $head->getElementsByTagName( 'title' );
+        $title_node  = $title_nodes->length > 0 ? $title_nodes->item( 0 ) : null;
+
+        // A non-empty title was already handled by the dictionary replacement.
+        if ( $title_node && trim( $title_node->nodeValue ) !== '' ) {
+            return;
+        }
+
+        // 1. Prefer the already-translated og:title (matches the SEO plugin's
+        //    intended title format and is already in the target language).
+        $full     = '';
+        $og       = $xpath->query( '//meta[@property="og:title"]/@content' );
+        $og_title = ( $og && $og->length > 0 ) ? trim( $og->item( 0 )->nodeValue ) : '';
+        if ( $og_title !== '' ) {
+            $full = $og_title;
+        }
+
+        // 2. Otherwise derive a source title from the queried object — covering
+        //    singular posts, the blog posts page, and taxonomy / post-type
+        //    archives — then translate it via the dictionary.
+        if ( $full === '' ) {
+            $source = '';
+            if ( is_singular() ) {
+                $obj    = get_queried_object();
+                $source = ( $obj instanceof WP_Post ) ? $obj->post_title : '';
+            } elseif ( is_home() ) {
+                $pfp    = (int) get_option( 'page_for_posts' );
+                $source = $pfp ? (string) get_the_title( $pfp ) : '';
+            } elseif ( is_category() || is_tag() || is_tax() ) {
+                $obj    = get_queried_object();
+                $source = ( $obj instanceof WP_Term ) ? $obj->name : '';
+            } elseif ( is_post_type_archive() ) {
+                $source = (string) post_type_archive_title( '', false );
+            }
+
+            if ( $source !== '' ) {
+                $source           = wp_specialchars_decode( $source, ENT_QUOTES );
+                $res              = $this->process_strings( [ $source ], $lang_code );
+                $translated_title = ( isset( $res[0] ) && $res[0] !== '' ) ? $res[0] : $source;
+                $site_name        = wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES );
+                $full             = $site_name !== '' ? $translated_title . ' - ' . $site_name : $translated_title;
+            }
+        }
+
+        // 3. Last resort: never leave a translated page with an empty <title>.
+        //    The site name alone still beats a blank title for SEO and bots.
+        if ( $full === '' ) {
+            $full = wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES );
+        }
+
+        if ( $full === '' ) {
+            return;
+        }
+
+        if ( ! $title_node ) {
+            $title_node = $dom->createElement( 'title' );
+            $head->appendChild( $title_node );
+        }
+        while ( $title_node->firstChild ) {
+            $title_node->removeChild( $title_node->firstChild );
+        }
+        $title_node->appendChild( $dom->createTextNode( $full ) );
     }
 
     /**

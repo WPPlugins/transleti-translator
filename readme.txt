@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.26
+Stable tag: 1.9.27
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -144,6 +144,13 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.27 =
+* Fix: on translated pages the `<title>` could render empty and `<html lang>` could stay on the default language when an SEO plugin (e.g. Rank Math) built the document head before the language context was active. The output buffer now rewrites `<html lang>` to the current language and rebuilds an empty/missing `<title>` from the translated title, so search engines never see a blank title on a translated page.
+* Fix: fatal TypeError in the Rank Math sitemap integration (`rankmath_sitemap_url()` received an array, not a string) that could break the Rank Math sitemap and its hreflang alternates. The handler now accepts both, matching the SEOPress integration.
+* Fix: the 503 "translation pending" page could fatal (and serve a raw 503 error instead of the friendly template) when triggered from the render layer, because it started a new output buffer inside the page output buffer. The pending page is now built as a string and renders correctly in every context.
+* Fix: a temporary translation-engine outage (connection timeout or server error) no longer counts against a string's retry limit. Previously a few minutes of downtime could permanently flag pending strings as failed, leaving them in the source language even after the engine recovered. Transient failures are now retried indefinitely; only genuine per-string rejections count toward the limit.
+* Fix: hardened the background translator against a missing source-language setting that could throw a fatal error on every cron run and silently stop all translation; it now falls back to the default source language.
 
 = 1.9.26 =
 * Doc: improved the WordPress.org listing title, tags and short description for better discoverability (no functional changes).

@@ -64,6 +64,14 @@ class Transleti_Batch_Translator {
     }
 
     public function __construct( array $settings ) {
+        // Defensive: a missing/empty default_language leaves the source
+        // language null, which fatals the translation engine (TypeError,
+        // "source_lang must be string, null given") on every cron tick and
+        // silently halts all translation. en_US is the plugin's documented
+        // default source language.
+        if ( empty( $settings['default_language'] ) ) {
+            $settings['default_language'] = 'en_US';
+        }
         $this->settings = $settings;
     }
 
@@ -788,7 +796,7 @@ class Transleti_Batch_Translator {
      * head-of-queue (brand names, mixed-script tokens) would be retried
      * forever and starve newly-discovered strings further down the queue.
      */
-    private function save_gettext_translations( string $iso, array $row_by_original, array $translations ): int {
+    private function save_gettext_translations( string $iso, array $row_by_original, array $translations, ?array $responded = null ): int {
         global $wpdb;
         $table = $wpdb->prefix . 'transleti_gettext_' . sanitize_key( $iso );
         $count = 0;
@@ -820,6 +828,12 @@ class Transleti_Batch_Translator {
         $failed_ids = [];
         foreach ( $row_by_original as $original => $row_list ) {
             if ( isset( $translations[ $original ] ) && ! empty( $translations[ $original ] ) ) {
+                continue;
+            }
+            // Skip rows LT never answered (request timeout / 5xx): they are
+            // absent from $responded. Retry next tick instead of advancing them
+            // toward a permanent LT_FAILED on a transient outage.
+            if ( $responded !== null && ! isset( $responded[ $original ] ) ) {
                 continue;
             }
             foreach ( $row_list as $row ) {
@@ -894,17 +908,20 @@ class Transleti_Batch_Translator {
             return 0;
         }
 
-        // 2. Fire all langs in parallel.
-        $multi = $mt->translate_multi_lang( $strings_by_lang, $this->settings['default_language'] );
+        // 2. Fire all langs in parallel. $responded records which originals LT
+        //    actually answered, so a transient outage never burns an attempt.
+        $responded = [];
+        $multi     = $mt->translate_multi_lang( $strings_by_lang, $this->settings['default_language'], $responded );
 
         // 3. Save per lang. Pass through even when $multi[$lk] is empty —
         // save_gettext_translations bumps `attempts` on rows that LT dropped
         // (guards rejected every string) so the queue cursor advances instead
-        // of looping on the same untranslatable head forever.
+        // of looping on the same untranslatable head forever — but only for
+        // rows LT actually responded for (see $responded).
         $total = 0;
         foreach ( $plan as $lk => $info ) {
             $translations = $multi[ $lk ] ?? [];
-            $total += $this->save_gettext_translations( $info['iso'], $info['row_by_original'], $translations );
+            $total += $this->save_gettext_translations( $info['iso'], $info['row_by_original'], $translations, $responded[ $lk ] ?? [] );
         }
 
         return $total;
@@ -975,8 +992,11 @@ class Transleti_Batch_Translator {
             return 0;
         }
 
-        // 2. Fire all langs in parallel via curl_multi.
-        $multi = $mt->translate_multi_lang( $strings_by_lang, $this->settings['default_language'] );
+        // 2. Fire all langs in parallel via curl_multi. $responded records which
+        //    originals LT actually answered, so a transient outage (timeout/5xx)
+        //    never burns an attempt toward LT_FAILED.
+        $responded = [];
+        $multi     = $mt->translate_multi_lang( $strings_by_lang, $this->settings['default_language'], $responded );
 
         // 3. Save per lang and bump attempts on rows LT did not translate.
         $total = 0;
@@ -1002,6 +1022,13 @@ class Transleti_Batch_Translator {
             $failed_ids = [];
             foreach ( $info['rows_by_original'] as $orig => $rows ) {
                 if ( isset( $translated_originals[ $orig ] ) ) {
+                    continue;
+                }
+                // Only penalize strings LT actually responded for. Rows absent
+                // from $responded mean the request itself failed (timeout/5xx) —
+                // leave them pending for a clean retry instead of marching them
+                // toward a permanent LT_FAILED on a transient outage.
+                if ( ! isset( $responded[ $lk ][ $orig ] ) ) {
                     continue;
                 }
                 foreach ( $rows as $r ) {

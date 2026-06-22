@@ -251,55 +251,65 @@ class Transleti_Seo_Gate {
 
         $site_name = get_bloginfo( 'name' );
 
-        wp_register_style( 'transleti-503', TRANSLETI_PLUGIN_URL . 'assets/css/transleti-503.css', [], TRANSLETI_VERSION );
-        wp_register_script( 'transleti-503', TRANSLETI_PLUGIN_URL . 'assets/js/transleti-503.js', [], TRANSLETI_VERSION, true );
-        wp_localize_script( 'transleti-503', 'transleti503', [
+        $lang_prefix = strtolower( substr( $current_lang, 0, 2 ) );
+        $is_rtl      = in_array( $lang_prefix, [ 'he', 'ar', 'fa', 'ur' ], true );
+        $dir         = $is_rtl ? ' dir="rtl"' : '';
+
+        // Inline the 503 CSS/JS instead of linking external assets: this page is
+        // a self-contained holding response (full document, HTTP 503) that must
+        // render even if asset requests are themselves gated/slow, and inline
+        // resources avoid the WordPress.WP.EnqueuedResources rule (wp_enqueue_*
+        // does not apply to a standalone interstitial built outside the_content).
+        $css_path = TRANSLETI_PLUGIN_DIR . 'assets/css/transleti-503.css';
+        $js_path  = TRANSLETI_PLUGIN_DIR . 'assets/js/transleti-503.js';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+        $css_inline = file_exists( $css_path ) ? file_get_contents( $css_path ) : '';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+        $js_inline = file_exists( $js_path ) ? file_get_contents( $js_path ) : '';
+        $js_data = wp_json_encode( [
             'currentLang' => $current_lang,
             'defaultLang' => $default_lang,
             'homeUrl'     => $home_url,
             'originalUrl' => $original_url,
         ] );
 
-        $lang_prefix = strtolower( substr( $current_lang, 0, 2 ) );
-        $is_rtl      = in_array( $lang_prefix, [ 'he', 'ar', 'fa', 'ur' ], true );
-        ob_start();
-        ?>
-<!DOCTYPE html>
-<html lang="<?php echo esc_attr( $lang_prefix ); ?>"<?php echo $is_rtl ? ' dir="rtl"' : ''; ?> translate="no" class="notranslate">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="robots" content="noindex, nofollow">
-    <meta name="google" content="notranslate">
-    <title><?php echo esc_html( $title . ' - ' . $site_name ); ?></title>
-    <?php wp_print_styles( 'transleti-503' ); ?>
-</head>
-<body class="notranslate" translate="no">
-    <div class="container" data-no-translation data-transleti-skip>
-        <div class="icon">
-            <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                <path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/>
-            </svg>
-        </div>
-        <h1><?php echo esc_html( $title ); ?></h1>
-        <p><?php echo esc_html( $message ); ?></p>
-        <div class="buttons">
-            <a href="<?php echo esc_url( $home_url ); ?>" class="btn btn-primary" rel="nofollow noopener" data-transleti-skip id="btn-home">
-                <?php echo esc_html( $btn_home ); ?>
-            </a>
-            <a href="<?php echo esc_url( $original_url ); ?>" class="btn btn-secondary" rel="nofollow noopener" data-transleti-skip id="btn-original">
-                <?php echo esc_html( $btn_original ); ?>
-            </a>
-        </div>
-        <div class="footer">
-            <?php echo esc_html( $site_name ); ?>
-        </div>
-    </div>
-    <?php wp_print_scripts( 'transleti-503' ); ?>
-</body>
-</html>
-        <?php
-        return ob_get_clean();
+        $icon = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>';
+
+        // Built as a plain string (no output buffering). This method can be
+        // called from inside the render output-buffer callback, where starting
+        // a new buffer is illegal ("Cannot use output buffering in output
+        // buffering display handlers") and previously fataled, serving a raw
+        // 503 instead of this template. String building works in both contexts.
+        $html  = "<!DOCTYPE html>\n";
+        $html .= '<html lang="' . esc_attr( $lang_prefix ) . '"' . $dir . ' translate="no" class="notranslate">' . "\n";
+        $html .= "<head>\n";
+        $html .= '<meta charset="UTF-8">' . "\n";
+        $html .= '<meta name="viewport" content="width=device-width, initial-scale=1.0">' . "\n";
+        $html .= '<meta name="robots" content="noindex, nofollow">' . "\n";
+        $html .= '<meta name="google" content="notranslate">' . "\n";
+        $html .= '<title>' . esc_html( $title . ' - ' . $site_name ) . "</title>\n";
+        if ( $css_inline !== '' ) {
+            $html .= '<style>' . $css_inline . "</style>\n";
+        }
+        $html .= "</head>\n";
+        $html .= '<body class="notranslate" translate="no">' . "\n";
+        $html .= '<div class="container" data-no-translation data-transleti-skip>' . "\n";
+        $html .= '<div class="icon">' . $icon . "</div>\n";
+        $html .= '<h1>' . esc_html( $title ) . "</h1>\n";
+        $html .= '<p>' . esc_html( $message ) . "</p>\n";
+        $html .= '<div class="buttons">' . "\n";
+        $html .= '<a href="' . esc_url( $home_url ) . '" class="btn btn-primary" rel="nofollow noopener" data-transleti-skip id="btn-home">' . esc_html( $btn_home ) . "</a>\n";
+        $html .= '<a href="' . esc_url( $original_url ) . '" class="btn btn-secondary" rel="nofollow noopener" data-transleti-skip id="btn-original">' . esc_html( $btn_original ) . "</a>\n";
+        $html .= "</div>\n";
+        $html .= '<div class="footer">' . esc_html( $site_name ) . "</div>\n";
+        $html .= "</div>\n";
+        $html .= '<script>window.transleti503 = ' . $js_data . ';</script>' . "\n";
+        if ( $js_inline !== '' ) {
+            $html .= '<script>' . $js_inline . "</script>\n";
+        }
+        $html .= "</body>\n</html>";
+
+        return $html;
     }
 
     private function should_skip_gate(): bool {
