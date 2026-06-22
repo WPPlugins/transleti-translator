@@ -623,6 +623,32 @@ class Transleti_Batch_Translator {
         if ( preg_match( '/^https?:\/\/\S+$/i', $s ) ) {
             return true;
         }
+        // JWT auth token — always starts with "eyJ" (base64 of '{"') and is made
+        // of dot-separated base64url segments. These appear on account/API pages
+        // (e.g. the user's API key) and must never be sent to the engine.
+        if ( preg_match( '/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]*)?$/', $s ) ) {
+            return true;
+        }
+        // Opaque machine token: a single whitespace-free blob from the
+        // base64/base64url alphabet, long and mixing letters with digits — API
+        // keys, signatures, session/intent IDs. Guarded against real words by
+        // requiring no spaces, ASCII-only, a digit, and a length ordinary words
+        // do not reach. Non-Latin text (Arabic, CJK…) never matches the ASCII
+        // class, so it is never skipped here.
+        if ( strlen( $s ) >= 16
+            && ! preg_match( '/\s/', $s )
+            && preg_match( '/^[A-Za-z0-9_\-+\/=]+$/', $s )
+            && preg_match( '/\d/', $s )
+            && preg_match( '/[A-Za-z]/', $s )
+        ) {
+            return true;
+        }
+        // Hex digest / key fragment (MD5/SHA, short tokens like "f12bc5d518"):
+        // pure hex, 8+ chars, with at least one digit so all-letter words
+        // (e.g. "facade", "deadbeef") are left translatable.
+        if ( preg_match( '/^[0-9a-fA-F]{8,}$/', $s ) && preg_match( '/\d/', $s ) ) {
+            return true;
+        }
         return false;
     }
 

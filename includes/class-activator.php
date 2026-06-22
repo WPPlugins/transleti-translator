@@ -210,6 +210,55 @@ class Transleti_Activator {
     }
 
     /**
+     * One-time requeue of strings stuck at LT_FAILED.
+     *
+     * Before v1.9.27 a translation-engine outage (connection timeout / 5xx)
+     * counted toward a string's retry limit, so a few minutes of downtime could
+     * permanently flag pending strings (e.g. SEO titles/descriptions) as
+     * LT_FAILED, leaving them in the source language even after the engine
+     * recovered. v1.9.27 fixed the root cause (transient failures no longer burn
+     * an attempt), but rows already flipped to LT_FAILED stay excluded from the
+     * pending query (status=0 AND attempts<MAX) and never retry on their own.
+     *
+     * This resets those rows (empty translation only) back to NOT_TRANSLATED so
+     * the batch picks them up again. Genuinely untranslatable strings simply
+     * re-settle to LT_FAILED after MAX attempts — no harm. Guarded by an option
+     * flag so it runs exactly once, regardless of how many upgrades follow.
+     */
+    public static function requeue_failed_translations(): void {
+        if ( get_option( 'transleti_lt_failed_requeue_done' ) ) {
+            return;
+        }
+
+        global $wpdb;
+        // One-time data migration on plugin upgrade — intentional direct writes.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        $patterns = [
+            $wpdb->prefix . 'transleti_dictionary_%',
+            $wpdb->prefix . 'transleti_gettext_%',
+        ];
+        foreach ( $patterns as $pattern ) {
+            $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $pattern ) );
+            foreach ( $tables as $table ) {
+                if ( substr( $table, -10 ) === '_originals' ) {
+                    continue; // Different schema (originals store).
+                }
+                $wpdb->query(
+                    $wpdb->prepare(
+                        "UPDATE `{$table}` SET status = %d, attempts = 0
+                         WHERE status = %d AND ( translated IS NULL OR translated = '' )",
+                        0, // Transleti_Query::NOT_TRANSLATED
+                        3  // Transleti_Query::LT_FAILED
+                    )
+                );
+            }
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        update_option( 'transleti_lt_failed_requeue_done', '1', true );
+    }
+
+    /**
      * Create the image translations table.
      */
     public static function create_image_translations_table(): void {

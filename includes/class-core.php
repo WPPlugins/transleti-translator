@@ -211,6 +211,7 @@ class Transleti_Core {
         Transleti_Activator::create_image_translations_table();
         Transleti_Activator::add_attempts_column_to_gettext_tables();
         Transleti_Activator::add_attempts_column_to_dictionary_tables();
+        Transleti_Activator::requeue_failed_translations();
 
         update_option( 'transleti_version', TRANSLETI_VERSION );
     }
