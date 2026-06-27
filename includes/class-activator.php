@@ -60,11 +60,75 @@ class Transleti_Activator {
             }
         }
 
+        // Create premium home-translation queue.
+        self::create_premium_queue_table();
+
         // Flush rewrite rules
         flush_rewrite_rules();
 
         // Set version
         update_option( 'transleti_version', TRANSLETI_VERSION );
+    }
+
+    /**
+     * Create the premium home-translation queue table.
+     *
+     * Holds the home page's strings that should be (re)translated with the premium
+     * engine via the central gateway. One row per (store, language, string).
+     * Queue status: 0 = pending, 1 = submitted (batch in flight), 2 = done,
+     * 3 = failed. The row id doubles as the premium batch custom_id.
+     */
+    public static function create_premium_queue_table(): void {
+        global $wpdb;
+        $table_name = $wpdb->prefix . 'transleti_premium_queue';
+
+        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) ) === $table_name ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            return;
+        }
+
+        $charset_collate = $wpdb->get_charset_collate();
+
+        $sql = "CREATE TABLE `{$table_name}` (
+            id bigint(20) AUTO_INCREMENT NOT NULL,
+            store varchar(16) NOT NULL,
+            lang varchar(12) NOT NULL,
+            original longtext NOT NULL,
+            orig_hash char(32) NOT NULL,
+            domain varchar(190) NOT NULL DEFAULT '',
+            status tinyint(2) NOT NULL DEFAULT 0,
+            attempts tinyint(2) NOT NULL DEFAULT 0,
+            batch_id varchar(64) DEFAULT NULL,
+            chunk_cid varchar(64) DEFAULT NULL,
+            chunk_pos smallint(5) DEFAULT NULL,
+            created_at timestamp DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_item (store, lang, orig_hash),
+            INDEX idx_status (status),
+            INDEX idx_batch (batch_id),
+            INDEX idx_chunk (chunk_cid)
+        ) {$charset_collate};";
+
+        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+        dbDelta( $sql );
+    }
+
+    /**
+     * Add chunk columns to an existing premium queue table (installs created
+     * before grouping was introduced).
+     */
+    public static function add_chunk_columns_to_premium_queue(): void {
+        global $wpdb;
+        $table = $wpdb->prefix . 'transleti_premium_queue';
+        if ( (string) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            return;
+        }
+        // $table is an internal, fixed name ($wpdb->prefix . 'transleti_premium_queue'); no user input.
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $cols = (array) $wpdb->get_col( "SHOW COLUMNS FROM `{$table}`" );
+        if ( ! in_array( 'chunk_cid', $cols, true ) ) {
+            $wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN chunk_cid varchar(64) DEFAULT NULL, ADD COLUMN chunk_pos smallint(5) DEFAULT NULL, ADD INDEX idx_chunk (chunk_cid)" );
+        }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -256,6 +320,71 @@ class Transleti_Activator {
         // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 
         update_option( 'transleti_lt_failed_requeue_done', '1', true );
+    }
+
+    /**
+     * One-time de-duplication of the dictionary / gettext tables.
+     *
+     * These tables have only an INDEX on `original` (no UNIQUE — a longtext
+     * column can't be uniquely indexed without a prefix length that would
+     * collide on long strings). Strings that render on every page (menu items,
+     * footer labels) can therefore race two concurrent inserts and end up with
+     * duplicate rows for the same original — typically one premium
+     * row and one LibreTranslate row. The render lookup keys results by
+     * `original`, so a stray LibreTranslate duplicate could shadow the premium
+     * translation (symptom: a menu translates well, then "reverts" to lower
+     * quality).
+     *
+     * The render queries now prefer premium/human via ORDER BY, so this is
+     * hygiene rather than a correctness fix, but it also stops wasted rows from
+     * accumulating. Per duplicate group we keep the best row — premium (4) >
+     * human (2) > machine (1) > failed (3) > untranslated (0), then a non-empty
+     * translation, then the lowest id — and delete the rest. Dictionary groups
+     * by `original`; gettext by (`original`, `domain`). Guarded by an option so
+     * it runs exactly once.
+     */
+    public static function dedupe_translation_tables(): void {
+        if ( get_option( 'transleti_dedupe_dict_done' ) ) {
+            return;
+        }
+
+        global $wpdb;
+        // One-time data migration on plugin upgrade — intentional direct writes.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        $plan = [
+            $wpdb->prefix . 'transleti_dictionary_%' => [ 'original' ],
+            $wpdb->prefix . 'transleti_gettext_%'    => [ 'original', 'domain' ],
+        ];
+        // Quality priority: premium(4) > human(2) > machine(1) > failed(3) > none(0).
+        $order = 'FIELD(status,4,2,1,3,0) ASC, (translated <> \'\') DESC, id ASC';
+
+        foreach ( $plan as $pattern => $group_cols ) {
+            $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $pattern ) );
+            foreach ( $tables as $table ) {
+                if ( substr( $table, -10 ) === '_originals' ) {
+                    continue; // Different schema (originals store).
+                }
+                $gc   = implode( ',', array_map( static fn( $c ) => "`{$c}`", $group_cols ) );
+                $dups = $wpdb->get_results( "SELECT {$gc} FROM `{$table}` GROUP BY {$gc} HAVING COUNT(*) > 1" );
+                foreach ( $dups as $d ) {
+                    $where = [];
+                    foreach ( $group_cols as $c ) {
+                        $where[] = $wpdb->prepare( "`{$c}` = %s", $d->$c );
+                    }
+                    $w    = implode( ' AND ', $where );
+                    $rows = $wpdb->get_col( "SELECT id FROM `{$table}` WHERE {$w} ORDER BY {$order}" );
+                    if ( count( $rows ) < 2 ) {
+                        continue;
+                    }
+                    array_shift( $rows ); // keep the best row
+                    $ids = implode( ',', array_map( 'intval', $rows ) );
+                    $wpdb->query( "DELETE FROM `{$table}` WHERE id IN ({$ids})" );
+                }
+            }
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        update_option( 'transleti_dedupe_dict_done', '1', true );
     }
 
     /**

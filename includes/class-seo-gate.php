@@ -87,6 +87,9 @@ class Transleti_Seo_Gate {
             if ( $this->is_wc_system_page( $post->ID ) ) {
                 return;
             }
+            if ( ! $this->is_gateable_post_type( $post->post_type ) ) {
+                return;
+            }
             $hash = get_post_meta( $post->ID, '_transleti_content_hash_' . $storage_key, true );
             if ( ! empty( $hash ) ) {
                 return;
@@ -185,9 +188,32 @@ class Transleti_Seo_Gate {
             if ( in_array( $post->post_type, [ 'gp_elements', 'wp_block', 'elementor_library' ], true ) ) {
                 return false;
             }
+            if ( ! $this->is_gateable_post_type( $post->post_type ) ) {
+                return false;
+            }
             return true;
         }
         return is_home() || is_front_page() || is_archive() || is_search();
+    }
+
+    /**
+     * Whether a post type is worth gating for SEO. Internal types (e.g.
+     * WooCommerce support-ticket messages: public=true but not viewable on the
+     * frontend) have no organic search value and aren't served as standalone
+     * indexable pages, so blocking them with a 503 only produces false "blocked
+     * for >1h" warnings while the title/description never translates.
+     *
+     * Uses is_post_type_viewable() — NOT publicly_queryable — because core's
+     * `page` type is publicly_queryable=false yet is absolutely a front-end,
+     * indexable type. is_post_type_viewable() correctly returns true for
+     * post/page/product and false for internal CPTs.
+     */
+    private function is_gateable_post_type( string $post_type ): bool {
+        $obj = get_post_type_object( $post_type );
+        if ( ! $obj ) {
+            return true; // Unknown type — be conservative and gate as before.
+        }
+        return is_post_type_viewable( $obj );
     }
 
     /**

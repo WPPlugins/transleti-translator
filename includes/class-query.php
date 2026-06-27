@@ -13,6 +13,9 @@ class Transleti_Query {
     const MACHINE_TRANSLATED = 1;
     const HUMAN_REVIEWED    = 2;
     const LT_FAILED         = 3;
+    // Premium translation of the home page. Treated like
+    // HUMAN_REVIEWED for protection: LibreTranslate must never overwrite it.
+    const PREMIUM_TRANSLATED = 4;
 
     const BLOCK_REGULAR     = 0;
     const BLOCK_ACTIVE      = 1;
@@ -90,7 +93,13 @@ class Transleti_Query {
             $values[]       = $string;
         }
 
-        $query = "SELECT original, id, translated, status FROM `{$table}` WHERE status != %d AND translated <> '' AND original IN (" . implode( ', ', $placeholders ) . ')';
+        // ORDER BY FIELD(status,...) so that when duplicate rows exist for the
+        // same original (the dictionary has no UNIQUE on `original`, and strings
+        // that render on every page — menus, footer — can race two inserts), the
+        // highest-quality row wins the OBJECT_K last-write: machine (1) < premium
+        // (4) < human (2). Without this, a stray LibreTranslate row could shadow
+        // a premium menu translation.
+        $query = "SELECT original, id, translated, status FROM `{$table}` WHERE status != %d AND translated <> '' AND original IN (" . implode( ', ', $placeholders ) . ') ORDER BY FIELD(status, ' . self::MACHINE_TRANSLATED . ', ' . self::PREMIUM_TRANSLATED . ', ' . self::HUMAN_REVIEWED . ')';
 
         array_unshift( $values, self::NOT_TRANSLATED );
 
@@ -200,7 +209,7 @@ class Transleti_Query {
                 $existing = $this->db->get_row(
                     $this->db->prepare( "SELECT status FROM `{$table}` WHERE id = %d", $entry['id'] )
                 );
-                if ( $existing && (int) $existing->status === self::HUMAN_REVIEWED ) {
+                if ( $existing && in_array( (int) $existing->status, [ self::HUMAN_REVIEWED, self::PREMIUM_TRANSLATED ], true ) ) {
                     continue;
                 }
 
@@ -245,6 +254,75 @@ class Transleti_Query {
             [ '%d' ]
         );
         return $result !== false;
+    }
+
+    /**
+     * Write a premium translation into the dictionary, matched by
+     * the original text, forcing status = PREMIUM_TRANSLATED so LibreTranslate
+     * never overwrites it. Inserts the row if it does not exist yet.
+     */
+    public function save_premium_dictionary( string $original, string $translated, string $lang_code ): bool {
+        $table = $this->get_table_name( $lang_code );
+        // Fetch ALL rows for this original (the table has no UNIQUE on `original`,
+        // so high-traffic strings like menu items can have duplicate rows). Keep
+        // the first as the canonical premium row and delete the rest, so a stray
+        // LibreTranslate duplicate can never shadow the premium translation again.
+        $ids = $this->db->get_col(
+            $this->db->prepare( "SELECT id FROM `{$table}` WHERE original = %s ORDER BY id ASC", $original )
+        );
+        if ( ! empty( $ids ) ) {
+            $keep = (int) array_shift( $ids );
+            $ok   = false !== $this->db->update(
+                $table,
+                [ 'translated' => $translated, 'status' => self::PREMIUM_TRANSLATED ],
+                [ 'id' => $keep ],
+                [ '%s', '%d' ],
+                [ '%d' ]
+            );
+            if ( ! empty( $ids ) ) {
+                $in = implode( ',', array_map( 'intval', $ids ) );
+                $this->db->query( "DELETE FROM `{$table}` WHERE id IN ({$in})" );
+            }
+            return $ok;
+        }
+        return false !== $this->db->insert(
+            $table,
+            [ 'original' => $original, 'translated' => $translated, 'status' => self::PREMIUM_TRANSLATED ],
+            [ '%s', '%s', '%d' ]
+        );
+    }
+
+    /**
+     * Write a premium translation into the gettext table, matched
+     * by original + domain, forcing status = PREMIUM_TRANSLATED.
+     */
+    public function save_premium_gettext( string $original, string $translated, string $domain, string $lang_code ): bool {
+        $table = $this->get_gettext_table_name( $lang_code );
+        // Same de-duplication as save_premium_dictionary: keep one canonical
+        // premium row per (original, domain), delete any LibreTranslate shadows.
+        $ids = $this->db->get_col(
+            $this->db->prepare( "SELECT id FROM `{$table}` WHERE original = %s AND domain = %s ORDER BY id ASC", $original, $domain )
+        );
+        if ( ! empty( $ids ) ) {
+            $keep = (int) array_shift( $ids );
+            $ok   = false !== $this->db->update(
+                $table,
+                [ 'translated' => $translated, 'status' => self::PREMIUM_TRANSLATED ],
+                [ 'id' => $keep ],
+                [ '%s', '%d' ],
+                [ '%d' ]
+            );
+            if ( ! empty( $ids ) ) {
+                $in = implode( ',', array_map( 'intval', $ids ) );
+                $this->db->query( "DELETE FROM `{$table}` WHERE id IN ({$in})" );
+            }
+            return $ok;
+        }
+        return false !== $this->db->insert(
+            $table,
+            [ 'original' => $original, 'translated' => $translated, 'domain' => $domain, 'status' => self::PREMIUM_TRANSLATED ],
+            [ '%s', '%s', '%s', '%d' ]
+        );
     }
 
     /**
@@ -338,7 +416,9 @@ class Transleti_Query {
             $values[]       = $string;
         }
 
-        $query    = "SELECT original, id, translated, domain, status FROM `{$table}` WHERE status != " . self::NOT_TRANSLATED . " AND translated <> '' AND original IN (" . implode( ', ', $placeholders ) . ')';
+        // Prefer premium/human over machine when duplicate rows share an original
+        // (see get_existing_translations for the rationale).
+        $query    = "SELECT original, id, translated, domain, status FROM `{$table}` WHERE status != " . self::NOT_TRANSLATED . " AND translated <> '' AND original IN (" . implode( ', ', $placeholders ) . ') ORDER BY FIELD(status, ' . self::MACHINE_TRANSLATED . ', ' . self::PREMIUM_TRANSLATED . ', ' . self::HUMAN_REVIEWED . ')';
         $prepared = $this->db->prepare( $query, $values );
         $results  = $this->db->get_results( $prepared, OBJECT_K );
 
@@ -362,7 +442,7 @@ class Transleti_Query {
         }
 
         $results = $this->db->get_results(
-            "SELECT original, id, translated, domain, status FROM `{$table}` WHERE status != " . self::NOT_TRANSLATED . " AND translated <> ''",
+            "SELECT original, id, translated, domain, status FROM `{$table}` WHERE status != " . self::NOT_TRANSLATED . " AND translated <> '' ORDER BY FIELD(status, " . self::MACHINE_TRANSLATED . ', ' . self::PREMIUM_TRANSLATED . ', ' . self::HUMAN_REVIEWED . ')',
             OBJECT_K
         );
 
@@ -410,8 +490,8 @@ class Transleti_Query {
         );
 
         if ( $existing ) {
-            // Skip update if human-reviewed to protect manually fixed translations
-            if ( (int) $existing->status === self::HUMAN_REVIEWED ) {
+            // Skip update if human-reviewed or premium to protect those translations
+            if ( in_array( (int) $existing->status, [ self::HUMAN_REVIEWED, self::PREMIUM_TRANSLATED ], true ) ) {
                 return;
             }
             $this->db->update(
@@ -494,14 +574,25 @@ class Transleti_Query {
             return [];
         }
 
-        // Use the highest known total across all languages as the expected
-        // baseline. This avoids showing 100% for a language that has only
-        // discovered a few strings while others know about many more.
-        $baseline = 0;
+        // Baseline = the "expected" number of strings a fully-discovered
+        // language should know. Use a high percentile (p90) of per-language
+        // totals rather than the raw maximum: a single language polluted with
+        // extra strings (e.g. admin-bar labels captured while an admin browsed
+        // logged-in, or stray per-language captures) would otherwise inflate
+        // the bar and peg every clean language below 100% forever. p90 ignores
+        // the top outlier(s) while still reflecting a well-discovered language;
+        // with few languages ceil() naturally falls back to the maximum.
+        $totals = [];
         foreach ( $raw as $row ) {
-            if ( $row['own_total'] > $baseline ) {
-                $baseline = $row['own_total'];
+            if ( $row['own_total'] > 0 ) {
+                $totals[] = (int) $row['own_total'];
             }
+        }
+        sort( $totals );
+        $baseline = 0;
+        if ( ! empty( $totals ) ) {
+            $idx      = (int) ceil( 0.9 * ( count( $totals ) - 1 ) );
+            $baseline = $totals[ $idx ];
         }
 
         $stats = [];

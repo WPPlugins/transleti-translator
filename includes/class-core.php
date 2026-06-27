@@ -167,6 +167,7 @@ class Transleti_Core {
         $this->components['query']              = new Transleti_Query( $this->settings );
         $this->components['url_converter']      = new Transleti_Url_Converter( $this->settings );
         $this->components['batch_translator']   = new Transleti_Batch_Translator( $this->settings );
+        $this->components['premium_worker']     = new Transleti_Premium_Worker( $this->settings );
         $this->components['user_roles']         = new Transleti_User_Roles( $this->settings );
 
         if ( is_admin() && ! wp_doing_ajax() ) {
@@ -212,6 +213,9 @@ class Transleti_Core {
         Transleti_Activator::add_attempts_column_to_gettext_tables();
         Transleti_Activator::add_attempts_column_to_dictionary_tables();
         Transleti_Activator::requeue_failed_translations();
+        Transleti_Activator::create_premium_queue_table();
+        Transleti_Activator::add_chunk_columns_to_premium_queue();
+        Transleti_Activator::dedupe_translation_tables();
 
         update_option( 'transleti_version', TRANSLETI_VERSION );
     }
@@ -258,6 +262,13 @@ class Transleti_Core {
         // Batch translator: cron hook + AJAX controls + cron_schedules
         $batch = $this->get_component( 'batch_translator' );
         $batch->register_hooks();
+
+        // Premium home translation (via the gateway) runs on the
+        // same cron tick: submit pending home strings + poll/write finished ones.
+        $premium = $this->get_component( 'premium_worker' );
+        if ( $premium ) {
+            add_action( 'transleti_batch_translate', [ $premium, 'run' ] );
+        }
 
         // Weekly digest cron handler must be hooked in every request because
         // wp-cron fires during a frontend or CLI request, not in admin context.

@@ -314,7 +314,11 @@ class Transleti_Batch_Translator {
             // required. Idempotent: when balanced, all checks pass and we exit
             // immediately on row-count parity.
             $this->normalize_exhausted_gettext_rows( $lang_keys, $languages );
-            $phase_0_inserted = $this->sync_gettext_across_langs( $lang_keys, $languages );
+            $phase_0_inserted  = $this->sync_gettext_across_langs( $lang_keys, $languages );
+            // Same autonomous backfill for the dictionary store (throttled to
+            // once per 10 min internally), so low-traffic locales stop stalling
+            // below 100% waiting for render-time discovery.
+            $phase_0_inserted += $this->sync_dict_across_langs( $lang_keys, $languages );
             if ( $phase_0_inserted > 0 ) {
                 $progress['strings_translated'] = ( $progress['strings_translated'] ?? 0 );
                 // Don't credit phase 0 inserts to "translated" — they're pending
@@ -805,6 +809,163 @@ class Transleti_Batch_Translator {
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
                 $total_inserted += count( $chunk );
             }
+        }
+
+        return $total_inserted;
+    }
+
+    /**
+     * Cross-language propagation for the DICTIONARY store — the render-discovered
+     * counterpart of sync_gettext_across_langs().
+     *
+     * Dictionary strings (page <title>, widget/footer/menu text, cookie banners)
+     * are registered per-language ONLY when a page is rendered in that language.
+     * A low-traffic locale therefore never discovers strings that busier locales
+     * already know, so it stalls below 100% with English fallbacks. This pass
+     * tops up every lagging dictionary from the union of strings already known
+     * to OTHER languages — fully autonomous, no page visits required — so Phase
+     * A2 then translates them everywhere.
+     *
+     * Two safeguards that gettext doesn't need (gettext originals always come
+     * from __()/_e() in the source language, but dictionary strings come from
+     * rendered HTML which can occasionally contain already-translated text, e.g.
+     * a theme that swaps in a per-language native menu):
+     *   1. Only propagate originals confirmed in >= 2 languages. A one-off
+     *      foreign capture lives in a single locale and is never amplified.
+     *   2. Skip dates/URLs/symbol-only originals via is_skippable_pattern().
+     *
+     * Throttled to once per 10 minutes: it scans every dictionary table, and
+     * newly-discovered strings do not need faster propagation than that.
+     *
+     * @return int Rows inserted across all languages.
+     */
+    private function sync_dict_across_langs( array $lang_keys, $languages ): int {
+        global $wpdb;
+        if ( empty( $lang_keys ) ) {
+            return 0;
+        }
+
+        // Throttle — this is the only gate; once past it we won't rescan for 10
+        // minutes regardless of which branch returns.
+        $last = (int) get_option( 'transleti_last_dict_sync', 0 );
+        if ( time() - $last < 10 * MINUTE_IN_SECONDS ) {
+            return 0;
+        }
+        update_option( 'transleti_last_dict_sync', time(), false );
+
+        // Collect storage_keys + per-lang row counts.
+        $tables = [];
+        $counts = [];
+        foreach ( $lang_keys as $lang ) {
+            $sk = $languages->get_storage_key( $lang );
+            if ( ! $sk ) {
+                continue;
+            }
+            $table = $wpdb->prefix . 'transleti_dictionary_' . sanitize_key( $sk );
+            // $table built from $wpdb->prefix + sanitize_key($sk).
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+                continue;
+            }
+            $tables[ $sk ] = $table;
+            $counts[ $sk ] = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
+            // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        }
+
+        if ( count( $tables ) < 2 ) {
+            return 0;
+        }
+        // Fully balanced — nothing to do.
+        if ( max( $counts ) === min( $counts ) ) {
+            return 0;
+        }
+
+        // Build the set of originals that are PROVEN-TRANSLATABLE SOURCE: at
+        // least one language has translated them into something that differs
+        // from the source. This is the key pollution filter — a genuine English
+        // string ("Smart Re-translation") gets distinct translations across
+        // languages, whereas foreign text that leaked into the `original` column
+        // (e.g. a theme's per-language native menu label like "Fiyatları", or
+        // "Accueil") is never translated into anything different. Brand names
+        // ("API", "TransLeti") are also excluded here, but those render on every
+        // page and self-discover per-language anyway, so we lose nothing.
+        $source_keys = [];
+        foreach ( $tables as $table ) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $rows = $wpdb->get_col( "SELECT DISTINCT original FROM `{$table}` WHERE translated <> '' AND BINARY translated <> BINARY original" );
+            foreach ( $rows as $o ) {
+                $source_keys[ md5( $o ) ] = true;
+            }
+        }
+        if ( empty( $source_keys ) ) {
+            return 0;
+        }
+
+        // Confirmed source set: originals present in >= 2 languages. One UNION
+        // ALL + GROUP BY HAVING gives the per-original language count.
+        $union_parts = [];
+        foreach ( $tables as $table ) {
+            $union_parts[] = "SELECT original FROM `{$table}`";
+        }
+        // Table names come from internal storage keys (SHOW TABLES result); no user input.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        $confirmed = $wpdb->get_col(
+            "SELECT original FROM ( " . implode( ' UNION ALL ', $union_parts ) . " ) AS u GROUP BY original HAVING COUNT(*) >= 2"
+        );
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        if ( empty( $confirmed ) ) {
+            return 0;
+        }
+
+        // Keep only confirmed originals that are proven-translatable source and
+        // not a date/URL/symbol pattern.
+        $union_index = [];
+        foreach ( $confirmed as $original ) {
+            $key = md5( $original );
+            if ( ! isset( $source_keys[ $key ] ) ) {
+                continue;
+            }
+            if ( self::is_skippable_pattern( (string) $original ) ) {
+                continue;
+            }
+            $union_index[ $key ] = $original;
+        }
+        if ( empty( $union_index ) ) {
+            return 0;
+        }
+
+        $total_inserted = 0;
+        foreach ( $tables as $sk => $table ) {
+            // $table from internal $tables map (built from sanitize_key()).
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $existing      = $wpdb->get_col( "SELECT original FROM `{$table}`" );
+            $existing_keys = [];
+            foreach ( $existing as $o ) {
+                $existing_keys[ md5( $o ) ] = true;
+            }
+
+            $missing = [];
+            foreach ( $union_index as $key => $original ) {
+                if ( ! isset( $existing_keys[ $key ] ) ) {
+                    $missing[] = $original;
+                }
+            }
+            if ( empty( $missing ) ) {
+                continue;
+            }
+
+            // Bulk insert as NOT_TRANSLATED; Phase A2 translates them next pass.
+            foreach ( array_chunk( $missing, 500 ) as $chunk ) {
+                $values = [];
+                foreach ( $chunk as $original ) {
+                    $values[] = $wpdb->prepare( '(%s, %s, %d)', $original, '', Transleti_Query::NOT_TRANSLATED );
+                }
+                $wpdb->query(
+                    "INSERT INTO `{$table}` (original, translated, status) VALUES " . implode( ',', $values )
+                );
+                $total_inserted += count( $chunk );
+            }
+            // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
         }
 
         return $total_inserted;
@@ -2090,6 +2251,17 @@ class Transleti_Batch_Translator {
         $types = get_post_types( [ 'public' => true ], 'names' );
         unset( $types['attachment'] );
 
+        // Drop internal types that are public=true but not viewable on the
+        // frontend (e.g. WooCommerce support-ticket messages). They have no
+        // indexable page, so crawling them only burns LT calls and — when their
+        // SEO meta can't translate — flips the "blocked >1h" flag with a false
+        // alarm. Mirrors the SEO gate's is_gateable_post_type() check.
+        foreach ( $types as $key => $name ) {
+            if ( ! is_post_type_viewable( $name ) ) {
+                unset( $types[ $key ] );
+            }
+        }
+
         $template_cpts = [ 'gp_elements', 'elementor_library', 'wp_block' ];
         foreach ( $template_cpts as $cpt ) {
             if ( post_type_exists( $cpt ) && ! isset( $types[ $cpt ] ) ) {
@@ -2442,6 +2614,23 @@ class Transleti_Batch_Translator {
 
         // Also clear gettext table if exists
         $wpdb->query( "TRUNCATE TABLE `{$gettext_table}`" );
+
+        // Re-queue premium home translations for this language so
+        // the home page is re-done with premium quality after the wipe, while the
+        // rest of the site is re-translated by LibreTranslate as usual. We reset
+        // the existing queue rows for this language back to pending; the cron
+        // worker resubmits them and writes the results into the (now empty)
+        // dictionary. Invalidating the global home hash also lets the render-time
+        // capture re-enqueue any home strings that have no queue row yet.
+        $premium_table = $wpdb->prefix . 'transleti_premium_queue';
+        if ( (string) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $premium_table ) ) === $premium_table ) {
+            $wpdb->query( $wpdb->prepare(
+                "UPDATE `{$premium_table}` SET status = 0, attempts = 0, batch_id = NULL WHERE lang = %s",
+                $storage_key
+            ) );
+            delete_option( 'transleti_premium_home_hash' );
+            delete_option( 'transleti_premium_menu_hash' );
+        }
 
         // Delete all translation hashes for this language
         $hashes_deleted = (int) $wpdb->delete(

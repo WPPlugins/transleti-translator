@@ -404,6 +404,16 @@ class Transleti_Translation_Render {
             }
         }
 
+        // Premium home translation (via the gateway): capture the
+        // home's source strings once per content change. The worker throttles
+        // (hash-gated) and submits/writes in the background — render never blocks.
+        if ( function_exists( 'is_front_page' ) && is_front_page() ) {
+            $premium = Transleti_Core::get_instance()->get_component( 'premium_worker' );
+            if ( $premium ) {
+                $premium->capture_home_strings( array_values( $strings ) );
+            }
+        }
+
         return $translated;
     }
 
@@ -493,6 +503,10 @@ class Transleti_Translation_Render {
             '[not(ancestor::code)]' .
             '[not(ancestor::pre)]' .
             '[not(ancestor::transleti-gettext)]' .
+            // Never capture the logged-in admin bar: its labels ("Dashboard",
+            // "Plugins", "Edit Post", "Howdy"...) are WP chrome, not site content,
+            // and would pollute the dictionary + inflate per-language totals.
+            '[not(ancestor::*[@id="wpadminbar"])]' .
             '[not(ancestor::*[@data-no-translation])]'
         );
 

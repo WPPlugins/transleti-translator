@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.28
+Stable tag: 1.9.29
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -145,6 +145,14 @@ No personal data of site visitors is sent to the service. Only the text content 
 
 == Changelog ==
 
+= 1.9.29 =
+* Improvement: higher-quality automatic translation of the home page and its SEO fields (page title, meta description and navigation menus), for a stronger first impression and better search-engine and social previews on translated pages.
+* Fix: secondary languages could get stuck below 100%. Strings discovered while rendering one language are now propagated to every active language automatically, so low-traffic languages no longer lag behind; the per-language progress indicator is also more robust when one language happens to carry extra strings.
+* Fix: internal, non-public post types (for example WooCommerce support-ticket messages) are no longer reported as "stuck" translations or held back by the "translation pending" page — only genuinely public pages are gated and crawled.
+* Fix: the logged-in admin toolbar is no longer captured as translatable content, keeping per-language string counts and progress accurate.
+* Fix: navigation menus now translate from the correct source menu, preventing already-translated labels from being re-queued into the wrong language.
+* Fix: duplicate dictionary entries for the same source string are de-duplicated, so a stray automatic translation can no longer shadow a better one (menus and home strings render correctly).
+
 = 1.9.28 =
 * Fix: one-time recovery of SEO titles, descriptions and other strings that were left in the source language after an earlier translation-engine outage. Before 1.9.27 a connection timeout could permanently flag pending strings as failed; those rows stayed excluded from the queue even after the engine recovered. On upgrade the plugin now requeues them automatically (runs once), so previously stuck translations complete on the next translation cycles. No action required.
 * Fix: API keys, JWT auth tokens and hash/digest strings (e.g. on account or API-key pages) are no longer queued for translation. They were never translatable, so the engine kept rejecting them and they piled up in the pending list. They are now detected and stored as-is, keeping the queue and the "pending strings" notice clean. Guarded so real text — including non-Latin scripts — is never affected.
@@ -246,6 +254,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Manual edit protection improvements.
 
 == Upgrade Notice ==
+
+= 1.9.29 =
+Improved translation quality and SEO on the home page (title, meta description and menus) and fixes secondary languages getting stuck below 100%. Recommended for all sites.
 
 = 1.9.23 =
 Fixes WooCommerce Blocks cart / checkout: product short descriptions now translate correctly and are no longer clipped after ~15 characters on locales that mistranslate the "Word count type" hint. Also clarifies that the 7-day API trial requires no card.
