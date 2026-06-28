@@ -472,8 +472,17 @@ class Transleti_Premium_Worker {
 
         $res = $this->client()->submit( $items );
         if ( empty( $res['ok'] ) || empty( $res['batch_id'] ) ) {
+            // The premium engine is out of credit (billing). Flag it locally so the
+            // SEO gate holds the home at the 503 pending page instead of serving a
+            // lower-quality machine fallback. Self-healing: a 2h transient that the
+            // next successful submit clears once credit is recharged.
+            if ( ( $res['code'] ?? '' ) === 'PREMIUM_BILLING' ) {
+                set_transient( 'transleti_premium_billing_blocked', time(), 2 * HOUR_IN_SECONDS );
+            }
             return; // Leave rows pending; retry next run.
         }
+        // Submission succeeded — credit is fine; lift any standing billing hold.
+        delete_transient( 'transleti_premium_billing_blocked' );
         $batch_id = (string) $res['batch_id'];
 
         foreach ( $chunks as $cid => $members ) {

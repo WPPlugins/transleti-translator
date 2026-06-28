@@ -107,7 +107,49 @@ class Transleti_Seo_Gate {
                 $this->render_pending_page( null, $transleti_current_language, $this->settings['default_language'] );
                 exit;
             }
+            // Premium engine out of credit: hold the HOME at the pending page rather
+            // than serve a lower-quality machine fallback. Self-healing — the flag is
+            // a 2h transient the next successful premium submit clears, and the page
+            // serves normally again as soon as the home's premium strings complete.
+            // Guarded by the transient first, so there is zero added cost in normal
+            // operation (the COUNT runs only while a billing hold is active).
+            if ( is_front_page()
+                && get_transient( 'transleti_premium_billing_blocked' )
+                && $this->home_premium_pending( $storage_key ) ) {
+                $this->render_pending_page( null, $transleti_current_language, $this->settings['default_language'] );
+                exit;
+            }
         }
+    }
+
+    /**
+     * Are there premium home strings still awaiting translation for this language?
+     * Only consulted while a billing hold is active (see maybe_block_untranslated),
+     * so the COUNT is off the hot path. Cached 60s so a recharge lifts the gate
+     * promptly without re-counting on every home hit.
+     */
+    private function home_premium_pending( string $iso ): bool {
+        $cache_key = 'transleti_home_prem_pending_' . $iso;
+        $cached    = wp_cache_get( $cache_key, 'transleti' );
+        if ( $cached !== false ) {
+            return $cached === '1';
+        }
+
+        global $wpdb;
+        $table = $wpdb->prefix . 'transleti_premium_queue';
+        // Existence probe, result cached below; $table is an internal fixed name; $iso is bound.
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $exists = $wpdb->get_var(
+            $wpdb->prepare(
+                "SELECT 1 FROM `{$table}` WHERE lang = %s AND status IN ( 0, 1 ) LIMIT 1", // 0=pending, 1=submitted
+                $iso
+            )
+        );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        $result = ! empty( $exists );
+        wp_cache_set( $cache_key, $result ? '1' : '0', 'transleti', MINUTE_IN_SECONDS );
+        return $result;
     }
 
     private function language_has_translations( string $iso ): bool {

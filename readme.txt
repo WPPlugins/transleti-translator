@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.29
+Stable tag: 1.9.30
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -145,6 +145,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 
 == Changelog ==
 
+= 1.9.30 =
+* Improvement: when the higher-quality home and SEO translation is temporarily unavailable, the translated home page is now held on the friendly "translation pending" page instead of being shown at lower machine-translation quality — so visitors and search engines never see a lower-quality home. It restores automatically as soon as the higher-quality translation is ready.
+
 = 1.9.29 =
 * Improvement: higher-quality automatic translation of the home page and its SEO fields (page title, meta description and navigation menus), for a stronger first impression and better search-engine and social previews on translated pages.
 * Fix: secondary languages could get stuck below 100%. Strings discovered while rendering one language are now propagated to every active language automatically, so low-traffic languages no longer lag behind; the per-language progress indicator is also more robust when one language happens to carry extra strings.
@@ -254,6 +257,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Manual edit protection improvements.
 
 == Upgrade Notice ==
+
+= 1.9.30 =
+Keeps the translated home page on the "pending" page instead of showing it at lower quality when the higher-quality home/SEO translation is briefly unavailable. Recommended for all sites.
 
 = 1.9.29 =
 Improved translation quality and SEO on the home page (title, meta description and menus) and fixes secondary languages getting stuck below 100%. Recommended for all sites.
