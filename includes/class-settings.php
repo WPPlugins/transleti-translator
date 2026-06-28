@@ -683,8 +683,19 @@ class Transleti_Settings {
             if ( ! $post ) {
                 continue;
             }
+            // Internal / non-viewable post types (e.g. WooCommerce support-ticket
+            // messages) have no indexable page and are no longer crawled, so a
+            // leftover block from before that exclusion is stale noise — drop the
+            // metas and skip instead of nagging about an unvisitable page (and
+            // mislabelling it, since these often have no title).
+            if ( ! is_post_type_viewable( $post->post_type ) ) {
+                delete_post_meta( $post->ID, '_transleti_blocked_since_' . $storage_key );
+                delete_post_meta( $post->ID, '_transleti_blocked_attempts_' . $storage_key );
+                continue;
+            }
             $stuck_secs = max( 0, time() - (int) $r->meta_value );
             $hours      = (int) floor( $stuck_secs / 3600 );
+            $title      = $post->post_title !== '' ? $post->post_title : ( '#' . $post->ID . ' (' . $post->post_type . ')' );
             $url   = get_permalink( $post );
             $locale = $sk_to_locale[ $storage_key ] ?? '';
             if ( $url_converter && $locale ) {
@@ -695,7 +706,7 @@ class Transleti_Settings {
             }
             $url = add_query_arg( 'transleti-edit', 'true', $url );
             $items[] = [
-                'title'  => $post->post_title,
+                'title'  => $title,
                 'lang'   => strtoupper( $storage_key ),
                 'hours'  => (int) $hours,
                 'url'    => $url,
@@ -1195,6 +1206,14 @@ class Transleti_Settings {
                 continue;
             }
             $sk     = substr( $r->meta_key, strlen( '_transleti_blocked_since_' ) );
+            // Skip + clean stale blocks on internal / non-viewable post types (no
+            // indexable page, no longer crawled) so the digest doesn't email about
+            // unvisitable, often title-less posts.
+            if ( ! is_post_type_viewable( $post->post_type ) ) {
+                delete_post_meta( $post->ID, '_transleti_blocked_since_' . $sk );
+                delete_post_meta( $post->ID, '_transleti_blocked_attempts_' . $sk );
+                continue;
+            }
             $locale = $sk_to_locale[ $sk ] ?? '';
             $url    = get_permalink( $post );
             if ( $url_converter && $locale ) {
@@ -1205,7 +1224,7 @@ class Transleti_Settings {
             }
             $url            = add_query_arg( 'transleti-edit', 'true', $url );
             $post_items[]   = [
-                'title' => $post->post_title,
+                'title' => $post->post_title !== '' ? $post->post_title : ( '#' . $post->ID . ' (' . $post->post_type . ')' ),
                 'lang'  => strtoupper( $sk ),
                 'url'   => $url,
                 'hours' => (int) floor( max( 0, time() - (int) $r->meta_value ) / 3600 ),

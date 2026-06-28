@@ -25,6 +25,7 @@ class Transleti_Batch_Translator {
     private const CRON_TOKEN_OPT   = 'transleti_cron_token';
     private const MEMORY_LIMIT_MB  = 128;    // Stop if memory usage exceeds this
     private const BLOCKED_FAILURE_THRESHOLD = 3; // Consecutive failed translation attempts before flipping `_transleti_blocked_since_{sk}` — gives transient LT errors room to self-resolve before the admin sees a notice.
+    private const SEO_MAX_ATTEMPTS = 10;         // Hard ceiling: after this many failed SEO/body attempts for a lang, stop retrying forever — accept whatever translated, keep the rest as source (untranslatable, e.g. brand-only/malformed titles) and finalize the post so it leaves the "blocked >1h" queue. Mirrors the dictionary's LT_FAILED ceiling.
 
     /**
      * Check if memory is nearly exhausted.
@@ -1451,6 +1452,16 @@ class Transleti_Batch_Translator {
     }
 
     /**
+     * Has this post/language burned through the SEO/body retry ceiling? Once it
+     * has, the crawl stops retrying and finalizes the post (source-language
+     * fallback for whatever stayed untranslated) so an inherently untranslatable
+     * string can't keep the post in the "blocked >1h" queue forever.
+     */
+    private function seo_attempts_exhausted( int $post_id, string $storage_key ): bool {
+        return (int) get_post_meta( $post_id, '_transleti_blocked_attempts_' . $storage_key, true ) >= self::SEO_MAX_ATTEMPTS;
+    }
+
+    /**
      * Crawl a post and translate to ALL pending languages in parallel via
      * curl_multi. Extracts strings once, then fires one parallel batch covering
      * every language. Drop-in replacement for the per-language rotation loop —
@@ -1548,9 +1559,19 @@ class Transleti_Batch_Translator {
                     $saved = $this->save_translations_for_strings( $tr, $info['iso'], $query );
                     $state[ $lang ]['count'] += $saved;
                 } elseif ( ! $is_template_cpt ) {
-                    // Non-template post with failed SEO — keep pending.
-                    $state[ $lang ]['seo_ok'] = false;
-                    $this->record_translation_failure( $post->ID, $info['sk'] );
+                    if ( $this->seo_attempts_exhausted( $post->ID, $info['sk'] ) ) {
+                        // Retry ceiling hit: accept whatever translated and let Step 3
+                        // finalize so this post stops retrying forever. The remaining
+                        // untranslatable strings (e.g. a brand-only / malformed title
+                        // LT can't render into this language) fall back to the source
+                        // language — the same graceful give-up the dictionary does at
+                        // LT_FAILED, instead of an endless "blocked >1h" retry loop.
+                        $state[ $lang ]['count'] += $this->save_translations_for_strings( $tr, $info['iso'], $query );
+                    } else {
+                        // Non-template post with failed SEO — keep pending.
+                        $state[ $lang ]['seo_ok'] = false;
+                        $this->record_translation_failure( $post->ID, $info['sk'] );
+                    }
                 }
             }
         }
@@ -1585,6 +1606,11 @@ class Transleti_Batch_Translator {
                     if ( ! empty( $tr ) ) {
                         $saved = $this->save_translations_for_strings( $tr, $state[ $lang ]['iso'], $query );
                         $state[ $lang ]['count'] += $saved;
+                    } elseif ( ! $is_template_cpt && $this->seo_attempts_exhausted( $post->ID, $state[ $lang ]['sk'] ) ) {
+                        // Retry ceiling hit: give up gracefully — leave body_ok true so
+                        // Step 3 finalizes with the untranslated body strings in the
+                        // source language (each also retires on its own LT_FAILED cap).
+                        $state[ $lang ]['body_ok'] = true;
                     } else {
                         // LT failed for this lang — keep post pending so we retry.
                         $state[ $lang ]['body_ok'] = false;

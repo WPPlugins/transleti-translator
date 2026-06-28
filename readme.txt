@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.30
+Stable tag: 1.9.31
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -145,6 +145,10 @@ No personal data of site visitors is sent to the service. Only the text content 
 
 == Changelog ==
 
+= 1.9.31 =
+* Fix: a page whose SEO title or description can't be machine-translated into a particular language (e.g. a brand-only or malformed title) no longer retries forever or stays flagged as "blocked" — after a few attempts the page is finalized with the source-language text for that string, the same graceful give-up already used for individual dictionary entries.
+* Fix: the "translations blocked for over an hour" notice and its email digest no longer list internal, non-public post types (e.g. WooCommerce support-ticket messages); stale entries are cleaned up automatically and remaining ones are labelled clearly even when the item has no title.
+
 = 1.9.30 =
 * Improvement: when the higher-quality home and SEO translation is temporarily unavailable, the translated home page is now held on the friendly "translation pending" page instead of being shown at lower machine-translation quality — so visitors and search engines never see a lower-quality home. It restores automatically as soon as the higher-quality translation is ready.
 
@@ -257,6 +261,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Manual edit protection improvements.
 
 == Upgrade Notice ==
+
+= 1.9.31 =
+Stops untranslatable SEO titles/descriptions from retrying forever and cleans up the "blocked over an hour" notice (no more internal post types or title-less entries). Recommended for all sites.
 
 = 1.9.30 =
 Keeps the translated home page on the "pending" page instead of showing it at lower quality when the higher-quality home/SEO translation is briefly unavailable. Recommended for all sites.
