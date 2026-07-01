@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.31
+Stable tag: 1.9.32
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -90,7 +90,13 @@ Yes. Without an API key the plugin runs in manual mode: language switcher, per-l
 
 = Is there a free trial of the automatic translation API? =
 
-Yes. New accounts get 7 days of full access when you sign up at https://transleti.com. **No card or payment method is required to start the trial.** After 7 days the API stops working unless you choose to subscribe — and even then, the plugin itself keeps working in manual mode for free, so you never lose access to your translated content.
+Yes. New accounts get 7 days of full access when you sign up at https://transleti.com. **No card or payment method is required to start the trial.** After 7 days the API stops working unless you choose to subscribe. The manual workflow always keeps working for free, including after the trial ends.
+
+= Who owns the translations, and what happens if I don't subscribe? =
+
+Your translations are always yours. Once you have made at least one payment, your translated content stays in your own site's database and keeps working in manual mode for free even if you later cancel your subscription — you never lose it.
+
+The only exception is the free trial. If your 7-day trial ends and you never subscribe, the automatic translations generated during the trial are cleared. The trial is meant for evaluating automatic translation, not for translating an entire site for free in one week. Your original content (your posts and pages in the site's main language) is never touched — only the trial's machine-generated translations are removed.
 
 = Is the plugin really fast even with many languages? =
 
@@ -144,6 +150,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.32 =
+* Change: automatic translations created during the 7-day free trial are now cleared if the trial ends without starting a subscription. This only affects trials that end unpaid — once you have made at least one payment, your translations always stay in your own site and keep working for free, even after a cancellation (see the "Who owns the translations" FAQ). Your original content is never modified.
 
 = 1.9.31 =
 * Fix: a page whose SEO title or description can't be machine-translated into a particular language (e.g. a brand-only or malformed title) no longer retries forever or stays flagged as "blocked" — after a few attempts the page is finalized with the source-language text for that string, the same graceful give-up already used for individual dictionary entries.

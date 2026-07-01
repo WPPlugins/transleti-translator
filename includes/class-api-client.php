@@ -74,7 +74,9 @@ class Transleti_Api_Client {
                 'ACTIVE',
                 __( 'API key is valid for this domain.', 'transleti-translator' ),
                 $body['server']  ?? '',
-                $body['expires'] ?? ''
+                $body['expires'] ?? '',
+                ! empty( $body['purge_eligible'] ),
+                ! empty( $body['paid_ever'] )
             );
             set_transient( $cache_key, $status, self::CACHE_TTL_VALID );
             return $status;
@@ -83,7 +85,11 @@ class Transleti_Api_Client {
         $status = $this->status_envelope(
             false,
             (string) ( $body['code'] ?? 'UNKNOWN' ),
-            (string) ( $body['error'] ?? $body['message'] ?? __( 'Validation failed.', 'transleti-translator' ) )
+            (string) ( $body['error'] ?? $body['message'] ?? __( 'Validation failed.', 'transleti-translator' ) ),
+            '',
+            '',
+            ( is_array( $body ) && ! empty( $body['purge_eligible'] ) ),
+            ( is_array( $body ) && ! empty( $body['paid_ever'] ) )
         );
         set_transient( $cache_key, $status, self::CACHE_TTL_INVALID );
         return $status;
@@ -145,13 +151,15 @@ class Transleti_Api_Client {
         return rtrim( $raw, '/' );
     }
 
-    private function status_envelope( bool $valid, string $code, string $message, string $server = '', string $expires = '' ): array {
+    private function status_envelope( bool $valid, string $code, string $message, string $server = '', string $expires = '', bool $purge_eligible = false, bool $paid_ever = false ): array {
         return [
-            'valid'   => $valid,
-            'code'    => $code,
-            'message' => $message,
-            'server'  => $server,
-            'expires' => $expires,
+            'valid'          => $valid,
+            'code'           => $code,
+            'message'        => $message,
+            'server'         => $server,
+            'expires'        => $expires,
+            'purge_eligible' => $purge_eligible,
+            'paid_ever'      => $paid_ever,
         ];
     }
 }

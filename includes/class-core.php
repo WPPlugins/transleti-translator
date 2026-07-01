@@ -169,6 +169,7 @@ class Transleti_Core {
         $this->components['batch_translator']   = new Transleti_Batch_Translator( $this->settings );
         $this->components['premium_worker']     = new Transleti_Premium_Worker( $this->settings );
         $this->components['user_roles']         = new Transleti_User_Roles( $this->settings );
+        $this->components['trial_purge']        = new Transleti_Trial_Purge( $this->settings );
 
         if ( is_admin() && ! wp_doing_ajax() ) {
             // Admin page only
@@ -273,6 +274,15 @@ class Transleti_Core {
         // Weekly digest cron handler must be hooked in every request because
         // wp-cron fires during a frontend or CLI request, not in admin context.
         add_action( 'transleti_weekly_digest', [ $this->get_component( 'settings' ), 'send_weekly_digest' ] );
+
+        // Trial purge: empties translations if the free trial ends unpaid. Self-
+        // throttled (every few hours) and gated behind a permanent paid-once lock,
+        // so it is safe to evaluate on the batch tick and on admin page loads.
+        $trial_purge = $this->get_component( 'trial_purge' );
+        if ( $trial_purge ) {
+            add_action( 'transleti_batch_translate', [ $trial_purge, 'maybe_run' ] );
+            add_action( 'admin_init', [ $trial_purge, 'maybe_run' ] );
+        }
 
         // Lock the WPLANG option to Transleti's default_language so the site
         // locale stays stable for WooCommerce / SEO plugins. pre_option_WPLANG
