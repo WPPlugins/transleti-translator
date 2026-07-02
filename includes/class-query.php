@@ -565,6 +565,7 @@ class Transleti_Query {
             $machine    = 0;
             $human      = 0;
             $failed     = 0;
+            $rejected   = 0;
 
             if ( $this->db->get_var( "SHOW TABLES LIKE '$table'" ) === $table ) {
                 $own_total  += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}`" );
@@ -572,6 +573,7 @@ class Transleti_Query {
                 $machine    += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::MACHINE_TRANSLATED . " AND translated <> ''" );
                 $human      += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::HUMAN_REVIEWED . " AND translated <> ''" );
                 $failed     += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::LT_FAILED . " AND (translated IS NULL OR translated = '')" );
+                $rejected   += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = " . self::FOREIGN_REJECTED . "" );
             }
 
             if ( $this->db->get_var( "SHOW TABLES LIKE '$gt_table'" ) === $gt_table ) {
@@ -580,6 +582,7 @@ class Transleti_Query {
                 $machine    += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::MACHINE_TRANSLATED . " AND translated <> ''" );
                 $human      += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::HUMAN_REVIEWED . " AND translated <> ''" );
                 $failed     += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::LT_FAILED . " AND (translated IS NULL OR translated = '')" );
+                $rejected   += (int) $this->db->get_var( "SELECT COUNT(*) FROM `{$gt_table}` WHERE status = " . self::FOREIGN_REJECTED . "" );
             }
 
             $raw[ $lang ] = [
@@ -590,6 +593,7 @@ class Transleti_Query {
                 'machine'    => $machine,
                 'human'      => $human,
                 'failed'     => $failed,
+                'rejected'   => $rejected,
             ];
         }
 
@@ -626,12 +630,15 @@ class Transleti_Query {
             }
             $translated = $row['translated'];
 
-            // Count LT_FAILED rows as "resolved" for percentage purposes:
-            // after GETTEXT_MAX_ATTEMPTS failed cron attempts the row is
-            // declared untranslatable and never retried, so leaving it in
-            // the "pending" denominator would peg the bar below 100% forever
-            // even when no further work is possible.
-            $resolved = $translated + ( $row['failed'] ?? 0 );
+            // Count LT_FAILED and FOREIGN_REJECTED rows as "resolved" for
+            // percentage purposes. LT_FAILED: after GETTEXT_MAX_ATTEMPTS failed
+            // cron attempts the row is declared untranslatable and never retried.
+            // FOREIGN_REJECTED: the captured original is foreign to the source
+            // language (cross-language pollution), so it is intentionally left
+            // untranslated and the native/source string is served. Neither has
+            // any pending work, so leaving them in the denominator would peg the
+            // bar below 100% forever even when nothing more can be done.
+            $resolved = $translated + ( $row['failed'] ?? 0 ) + ( $row['rejected'] ?? 0 );
 
             // If every string known for THIS language is resolved, the
             // language is complete from its own perspective — show 100% even

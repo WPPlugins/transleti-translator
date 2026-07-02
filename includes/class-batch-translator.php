@@ -312,6 +312,17 @@ class Transleti_Batch_Translator {
                 Transleti_Activator::create_gettext_table( $lk );
             }
 
+            // Deterministic self-heal: delete "originals" that are dominated by a
+            // writing system foreign to the source language (cross-language
+            // pollution captured from a native theme/plugin render). Unlike the
+            // /detect gate below it needs no network call, covers EVERY status
+            // (incl. premium/human that the gate deliberately leaves alone) and
+            // both stores, and — by requiring the foreign script to OUTWEIGH the
+            // Latin letters — it never removes legitimate mixed labels such as
+            // "Beijing / 北京". Idempotent and per-table capped, so safe to run
+            // every batch. Supersedes the one-time upgrade purge for re-buildup.
+            $this->purge_foreign_dominant_originals();
+
             // Foreign-original gate: reject any dictionary "original" that is
             // really target-language text a theme/plugin rendered natively (see
             // reject_foreign_originals). Runs FIRST so the rejected rows are gone
@@ -978,6 +989,102 @@ class Transleti_Batch_Translator {
             }
         }
         return $rejected;
+    }
+
+    /**
+     * Delete "originals" dominated by a writing system foreign to the source
+     * language, across every dictionary AND gettext table and EVERY status.
+     *
+     * This is the deterministic companion to reject_foreign_originals(): it needs
+     * no /detect call, so it can safely sweep premium/human rows (status 4/2) that
+     * the confidence gate intentionally leaves untouched — which is exactly how
+     * pollution that was already machine/premium-translated (e.g. a Chinese
+     * "价格" sitting in the Italian store) escapes the gate. A row is removed only
+     * when the foreign-script characters OUTWEIGH the Latin letters, so legitimate
+     * mixed labels like "Beijing / 北京" (Latin-dominant) are always kept. A
+     * per-table 40% cap guards against a misconfigured source language.
+     *
+     * @return int Rows deleted this run.
+     */
+    private function purge_foreign_dominant_originals(): int {
+        if ( self::source_foreign_ranges() === '' ) {
+            return 0; // Non-Latin/degenerate source — nothing is unambiguously foreign.
+        }
+        global $wpdb;
+        $ranges       = self::source_foreign_ranges();
+        $max_fraction = 0.40;
+        $deleted      = 0;
+
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        foreach ( $this->all_translation_tables() as $table ) {
+            $total = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
+            if ( $total === 0 ) {
+                continue;
+            }
+            // Pre-filter in SQL to the (small) set of rows carrying any foreign
+            // glyph; make the dominant-script decision in PHP so it is exact and
+            // identical on MariaDB / MySQL 5.7 / 8.
+            $rows = $wpdb->get_results( $wpdb->prepare(
+                "SELECT id, original FROM `{$table}` WHERE original REGEXP %s",
+                '[' . $ranges . ']'
+            ) );
+            $ids = [];
+            foreach ( (array) $rows as $r ) {
+                if ( self::is_foreign_dominant( (string) $r->original ) ) {
+                    $ids[] = (int) $r->id;
+                }
+            }
+            if ( empty( $ids ) || count( $ids ) > (int) ceil( $total * $max_fraction ) ) {
+                continue;
+            }
+            foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+                $ph       = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
+                $deleted += (int) $wpdb->query( $wpdb->prepare(
+                    "DELETE FROM `{$table}` WHERE id IN ({$ph})",
+                    $chunk
+                ) );
+            }
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        return $deleted;
+    }
+
+    /**
+     * True when a string's foreign-script characters outnumber its Latin letters,
+     * i.e. the text is really foreign-language content rather than a source-
+     * language label that merely embeds a few foreign glyphs. Deterministic and
+     * side-effect free (used by purge_foreign_dominant_originals() and covered by
+     * the test suite).
+     */
+    public static function is_foreign_dominant( string $text ): bool {
+        $ranges = self::source_foreign_ranges();
+        if ( $ranges === '' ) {
+            return false;
+        }
+        $foreign = (int) preg_match_all( '/[' . $ranges . ']/u', $text );
+        if ( $foreign === 0 ) {
+            return false;
+        }
+        $latin = (int) preg_match_all( '/[A-Za-z]/', $text );
+        return $foreign > $latin;
+    }
+
+    /** All per-language dictionary AND gettext tables (excludes _originals). */
+    private function all_translation_tables(): array {
+        global $wpdb;
+        $out = [];
+        foreach ( [ 'transleti_dictionary_', 'transleti_gettext_' ] as $base ) {
+            $like = $wpdb->esc_like( $wpdb->prefix . $base ) . '%';
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $like ) );
+            foreach ( (array) $tables as $t ) {
+                if ( substr( (string) $t, -10 ) !== '_originals' && strpos( (string) $t, 'zztest' ) === false ) {
+                    $out[] = (string) $t;
+                }
+            }
+        }
+        return $out;
     }
 
     /** Source language ISO-639 code (e.g. 'en'), from settings. */

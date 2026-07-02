@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.35
+Stable tag: 1.9.36
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -150,6 +150,10 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.36 =
+* Fix: per-language progress now reaches 100% correctly. Entries that were intentionally set aside — untranslatable strings and text detected as belonging to another language — no longer hold the bar below 100%, since there is no further work to do on them.
+* Fix: extended the cross-language cleanup so text already stored in a wrong language (including entries produced by earlier versions) is removed even after it was translated, across both the page and interface string stores. Legitimate labels that mix a few foreign characters with your own language (for example a place name written as "Beijing / 北京") are always kept.
 
 = 1.9.35 =
 * Fix: much stronger protection against one language's text mixing into another. Text that your theme or plugin already displayed in the visitor's language is now reliably detected and never re-translated or copied to other languages — including European (Latin-script) languages that earlier checks could not catch — so it simply shows in that language as intended. This runs automatically and cleans up any entries that had already accumulated.
