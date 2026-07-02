@@ -126,14 +126,16 @@ class Transleti_Machine_Translator {
                     // happens it's usually a brand-name short-circuit — the
                     // brand isolation retry (split on separators, translate
                     // segments independently) salvages the descriptive parts.
-                    if ( ! $dnt_ok || ! $this->translation_uses_target_script( $original_string, $translated, $target_iso ) ) {
+                    if ( ! $dnt_ok
+                         || ! $this->translation_uses_target_script( $original_string, $translated, $target_iso )
+                         || $this->translation_has_foreign_script( $translated, $target_iso ) ) {
                         $retry = $this->retry_with_brand_isolation( $original_string, $source_iso, $target_iso );
-                        if ( $retry === null ) {
+                        if ( $retry === null || $this->translation_has_foreign_script( $retry, $target_iso ) ) {
                             // Last resort: accept the original verbatim if it
                             // is objectively untranslatable (LT echoed the
                             // input, or the string is brand-only after DNT
-                            // stripping). Bad LT outputs fail both signals
-                            // and are still dropped.
+                            // stripping). Bad LT outputs (including foreign-script
+                            // contamination) fail the signals and are dropped.
                             if ( $this->should_accept_echo( $original_string, $translated, $protected[ $original_key ] ) ) {
                                 $results[ $original_string ] = $original_string;
                             }
@@ -298,13 +300,15 @@ class Transleti_Machine_Translator {
                 $lang_iso = $languages ? $languages->get_iso_code( $req['lang'] ) : substr( $req['lang'], 0, 2 );
                 $dnt_ok   = $this->dnt_words_preserved( $req['protected'][ $idx ], $t )
                           && $this->glossary_intact( $t );
-                if ( ! $dnt_ok || ! $this->translation_uses_target_script( $original, $t, $lang_iso ) ) {
+                if ( ! $dnt_ok
+                     || ! $this->translation_uses_target_script( $original, $t, $lang_iso )
+                     || $this->translation_has_foreign_script( $t, $lang_iso ) ) {
                     // Brand-isolation retry: split on separators and translate
                     // segments individually. Recovers cases like Hebrew/Arabic
                     // SEO titles where a brand token short-circuits the model,
                     // and Thai which silently mangles DNT placeholders.
                     $retry = $this->retry_with_brand_isolation( $original, $source_iso, $lang_iso );
-                    if ( $retry === null ) {
+                    if ( $retry === null || $this->translation_has_foreign_script( $retry, $lang_iso ) ) {
                         if ( $this->should_accept_echo( $original, $t, $req['protected'][ $idx ] ) ) {
                             $results[ $req['lang'] ][ $original ] = $original;
                         }
@@ -329,6 +333,38 @@ class Transleti_Machine_Translator {
      *
      * @return array|false Array of translated strings or false on failure
      */
+    /**
+     * Detect the language of a single string via LibreTranslate /detect.
+     * Used by the batch translator's foreign-original gate to keep text a
+     * theme/plugin rendered natively in the target language from being
+     * captured as a source "original".
+     *
+     * @return array{lang:string,conf:float}|null Null on transport error.
+     */
+    public function detect( string $text ): ?array {
+        if ( ! $this->is_available() || trim( $text ) === '' ) {
+            return null;
+        }
+        $url = rtrim( $this->settings['libretranslate_url'], '/' ) . '/detect';
+        $response = wp_remote_post( $url, [
+            'timeout' => 15,
+            'headers' => [ 'Content-Type' => 'application/json' ],
+            'body'    => wp_json_encode( [
+                'q'       => $text,
+                'api_key' => $this->api()->get_api_key(),
+                'domain'  => $this->api()->get_domain(),
+            ] ),
+        ] );
+        if ( is_wp_error( $response ) || wp_remote_retrieve_response_code( $response ) !== 200 ) {
+            return null;
+        }
+        $data = json_decode( wp_remote_retrieve_body( $response ), true );
+        if ( ! is_array( $data ) || empty( $data[0]['language'] ) ) {
+            return null;
+        }
+        return [ 'lang' => (string) $data[0]['language'], 'conf' => (float) ( $data[0]['confidence'] ?? 0 ) ];
+    }
+
     private function translate_batch( array $strings, string $source, string $target ): array|false {
         $url = rtrim( $this->settings['libretranslate_url'], '/' ) . '/translate';
 
@@ -424,9 +460,37 @@ class Transleti_Machine_Translator {
             return null;
         }
 
-        $batch_result = $this->translate_batch( array_values( $segments_to_translate ), $source_iso, $target_iso );
+        // Protect DNT brand words inside each segment. translate_batch() bypasses
+        // protect_special_content(), so without this a brand that survived the
+        // main path only to trigger this retry (e.g. "WordPress", which the Thai
+        // model truncates to "WordPres") gets mangled here too.
+        $dnt_words   = $this->get_dnt_words();
+        $seg_values  = array_values( $segments_to_translate );
+        $seg_dnt_map = [];
+        foreach ( $seg_values as $k => $seg ) {
+            $map = [];
+            foreach ( $dnt_words as $di => $word ) {
+                if ( $word === '' || strpos( $seg, $word ) === false ) {
+                    continue;
+                }
+                $ph        = 'DNTPH' . $di;
+                $map[ $ph ] = $word;
+                $seg        = str_replace( $word, $ph, $seg );
+            }
+            $seg_values[ $k ]  = $seg;
+            $seg_dnt_map[ $k ] = $map;
+        }
+
+        $batch_result = $this->translate_batch( $seg_values, $source_iso, $target_iso );
         if ( $batch_result === false ) {
             return null;
+        }
+
+        // Restore protected brands, tolerating placeholder corruption.
+        foreach ( $batch_result as $k => $tr ) {
+            if ( ! empty( $seg_dnt_map[ $k ] ) ) {
+                $batch_result[ $k ] = $this->restore_dnt_words( (string) $tr, $seg_dnt_map[ $k ] );
+            }
         }
 
         // Map batch results back to original segment indices.
@@ -632,6 +696,43 @@ class Transleti_Machine_Translator {
     }
 
     /**
+     * Restore DNT-protected brand words, tolerating placeholder corruption.
+     *
+     * Exact restore first ("DNTPH3" → "WordPress"). Low-resource models —
+     * notably Thai — mangle the middle of the token ("DNTPH3" → "DNTIF3") but
+     * keep the "DNT" prefix and the trailing index, so any residual DNT token
+     * is mapped back to its word by that index. Without this, a corrupted
+     * placeholder leaks verbatim into the stored translation.
+     *
+     * @param array<string,string> $dnt_map placeholder => original brand word.
+     */
+    private function restore_dnt_words( string $text, array $dnt_map ): string {
+        if ( empty( $dnt_map ) ) {
+            return $text;
+        }
+        $text = str_replace( array_keys( $dnt_map ), array_values( $dnt_map ), $text );
+        if ( strpos( $text, 'DNT' ) === false ) {
+            return $text;
+        }
+        $by_index = [];
+        foreach ( $dnt_map as $ph => $word ) {
+            if ( preg_match( '/(\d+)$/', $ph, $m ) ) {
+                $by_index[ (int) $m[1] ] = $word;
+            }
+        }
+        if ( empty( $by_index ) ) {
+            return $text;
+        }
+        return (string) preg_replace_callback(
+            '/DNT[A-Z]*(\d+)/',
+            static function ( $m ) use ( $by_index ) {
+                return $by_index[ (int) $m[1] ] ?? $m[0];
+            },
+            $text
+        );
+    }
+
+    /**
      * Restore protected content after translation.
      */
     private function restore_special_content( string $translated, array $protected_data ): string {
@@ -670,11 +771,7 @@ class Transleti_Machine_Translator {
         }
 
         if ( ! empty( $protected_data['dnt'] ) ) {
-            $translated = str_replace(
-                array_keys( $protected_data['dnt'] ),
-                array_values( $protected_data['dnt'] ),
-                $translated
-            );
+            $translated = $this->restore_dnt_words( $translated, $protected_data['dnt'] );
         }
 
         // Swap forced-glossary placeholders for the correct target-language term.
@@ -929,6 +1026,86 @@ class Transleti_Machine_Translator {
     }
 
     /**
+     * Whether a translation contains characters from a hard script that is
+     * FOREIGN to the target — e.g. a Thai translation with Japanese kanji (翻訳)
+     * mixed in, or a Romanian word whose diacritics were mangled into Cyrillic.
+     * Latin is always allowed (brand names, URLs, product codes). Languages that
+     * share a script (ru/uk/bg → Cyrillic) treat that script as native.
+     *
+     * Complements translation_uses_target_script(), which only checks that AT
+     * LEAST one target-script character is present and so cannot see foreign
+     * script bleeding into an otherwise on-target string.
+     */
+    private function translation_has_foreign_script( string $translated, string $target_iso ): bool {
+        return self::contains_foreign_script( $translated, $target_iso );
+    }
+
+    /**
+     * Whether a translation is written in the target's own script when the
+     * target uses a hard (non-Latin) script. Returns true for Latin-script
+     * targets (no requirement) and for non-Latin targets whose translation
+     * actually contains at least one character of that script. Returns false
+     * only when a non-Latin target came back with NO character of its script
+     * — i.e. a wrong-language or Latin-only result (e.g. premium returning
+     * Vietnamese "Tài khoản của tôi" for a Thai page). Callers should treat a
+     * non-echo false as a rejection and fall back / retry.
+     */
+    public static function target_uses_own_script( string $translated, string $target_iso ): bool {
+        $ranges = self::script_ranges();
+        if ( ! isset( $ranges[ $target_iso ] ) ) {
+            return true; // Latin-script target — nothing to require.
+        }
+        return (bool) preg_match( $ranges[ $target_iso ], $translated );
+    }
+
+    /**
+     * Public static form of the foreign-script check so other components (the
+     * premium worker, tests) can validate a translation without an instance.
+     *
+     * Works on script FAMILIES (not per-language regexes) because some scripts
+     * are shared: Han ideographs are native to zh, ja and ko; Cyrillic to
+     * ru/uk/bg/... A translation is "foreign" when it contains a character from
+     * any hard-script family the target does NOT use. Latin is always allowed
+     * (brand names, URLs, product codes). Latin-script targets (fr/tr/ro/vi/...)
+     * allow no hard script, so any of these ranges present flags contamination.
+     */
+    public static function contains_foreign_script( string $translated, string $target_iso ): bool {
+        static $families = [
+            'han'        => '/[\x{4E00}-\x{9FFF}\x{3400}-\x{4DBF}]/u',
+            'kana'       => '/[\x{3040}-\x{30FF}]/u',
+            'hangul'     => '/[\x{AC00}-\x{D7AF}\x{1100}-\x{11FF}\x{3130}-\x{318F}]/u',
+            'cyrillic'   => '/[\x{0400}-\x{04FF}]/u',
+            'arabic'     => '/[\x{0600}-\x{06FF}\x{0750}-\x{077F}\x{FB50}-\x{FDFF}\x{FE70}-\x{FEFF}]/u',
+            'hebrew'     => '/[\x{0590}-\x{05FF}\x{FB1D}-\x{FB4F}]/u',
+            'thai'       => '/[\x{0E00}-\x{0E7F}]/u',
+            'devanagari' => '/[\x{0900}-\x{097F}]/u',
+            'greek'      => '/[\x{0370}-\x{03FF}\x{1F00}-\x{1FFF}]/u',
+            'georgian'   => '/[\x{10A0}-\x{10FF}\x{2D00}-\x{2D2F}]/u',
+            'armenian'   => '/[\x{0530}-\x{058F}]/u',
+            'ethiopic'   => '/[\x{1200}-\x{137F}]/u',
+        ];
+        static $allowed = [
+            'zh' => [ 'han' ],           'ja' => [ 'han', 'kana' ], 'ko' => [ 'hangul', 'han' ],
+            'ru' => [ 'cyrillic' ],      'uk' => [ 'cyrillic' ],    'bg' => [ 'cyrillic' ],
+            'sr' => [ 'cyrillic' ],      'be' => [ 'cyrillic' ],    'mk' => [ 'cyrillic' ],
+            'ar' => [ 'arabic' ],        'fa' => [ 'arabic' ],      'ur' => [ 'arabic' ],
+            'he' => [ 'hebrew' ],        'th' => [ 'thai' ],        'hi' => [ 'devanagari' ],
+            'el' => [ 'greek' ],         'ka' => [ 'georgian' ],    'hy' => [ 'armenian' ],
+            'am' => [ 'ethiopic' ],
+        ];
+        $allow = $allowed[ $target_iso ] ?? [];
+        foreach ( $families as $name => $rx ) {
+            if ( in_array( $name, $allow, true ) ) {
+                continue;
+            }
+            if ( preg_match( $rx, $translated ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Get the do-not-translate word list.
      */
     private function get_dnt_words(): array {
@@ -936,6 +1113,13 @@ class Transleti_Machine_Translator {
         if ( $words === null ) {
             $raw     = $this->settings['do_not_translate'] ?? '';
             $words   = array_filter( array_map( 'trim', explode( "\n", $raw ) ) );
+
+            // Built-in brand names that must never be translated. "WordPress" is
+            // a trademark; some low-resource models mangle it (the Thai model
+            // drops the final "s": "WordPress" → "WordPres"), so protecting it as
+            // a DNT token keeps it verbatim across every language.
+            $words[] = 'WordPress';
+            $words[] = 'WooCommerce';
 
             // Auto-protect the site's brand name extracted from blogname. Many
             // sites set blogname to a full SEO phrase ("Brand - Tagline" or

@@ -26,6 +26,11 @@ class Transleti_Batch_Translator {
     private const MEMORY_LIMIT_MB  = 128;    // Stop if memory usage exceeds this
     private const BLOCKED_FAILURE_THRESHOLD = 3; // Consecutive failed translation attempts before flipping `_transleti_blocked_since_{sk}` — gives transient LT errors room to self-resolve before the admin sees a notice.
     private const SEO_MAX_ATTEMPTS = 10;         // Hard ceiling: after this many failed SEO/body attempts for a lang, stop retrying forever — accept whatever translated, keep the rest as source (untranslatable, e.g. brand-only/malformed titles) and finalize the post so it leaves the "blocked >1h" queue. Mirrors the dictionary's LT_FAILED ceiling.
+    private const FOREIGN_DETECT_LIMIT = 120;    // Max LT /detect calls per cron run for the foreign-original gate (results cached, so this only bounds first-sight strings).
+    private const FOREIGN_CONF_MIN     = 90.0;   // Min /detect confidence to reject an original as non-source. Short legit strings score low and are kept; only high-confidence foreign text is rejected. Matches the #137 cleanup threshold.
+
+    /** @var array<string,array{l:string,c:float}>|null Per-run cache of /detect results, keyed by md5(original). Loaded once by reject_foreign_originals(). */
+    private ?array $detect_cache = null;
 
     /**
      * Check if memory is nearly exhausted.
@@ -306,6 +311,13 @@ class Transleti_Batch_Translator {
                 $query->ensure_table( $lk );
                 Transleti_Activator::create_gettext_table( $lk );
             }
+
+            // Foreign-original gate: reject any dictionary "original" that is
+            // really target-language text a theme/plugin rendered natively (see
+            // reject_foreign_originals). Runs FIRST so the rejected rows are gone
+            // before propagation (Phase 0) could amplify them and before Phase A2
+            // could translate them into garbage.
+            $this->reject_foreign_originals( $lang_keys, $languages );
 
             // Phase 0: self-heal gettext imbalance. flush_pending_originals()
             // inserts each render-time string into every CURRENTLY ACTIVE lang,
@@ -840,6 +852,179 @@ class Transleti_Batch_Translator {
      *
      * @return int Rows inserted across all languages.
      */
+    /**
+     * Foreign-original gate — root fix for cross-language dictionary pollution.
+     *
+     * The plugin forces WordPress's locale to the target language on translated
+     * requests (see Transleti_Core::force_target_locale), so core/WooCommerce/
+     * theme .mo files render UI strings ("Prices", "Skip to content", cart
+     * notices) natively in that language. The render output buffer then captures
+     * that already-translated text as a NEW source "original"; the batch tries to
+     * translate it (producing garbage) and propagation amplifies it to every
+     * language. The source-script guard catches non-Latin cases, but Latin-script
+     * languages (tr/ro/vi/pl/hu/...) are invisible to it.
+     *
+     * This gate closes the hole. Before translation/propagation runs, it
+     * language-detects the non-ASCII dictionary originals and marks the ones that
+     * are NOT the source language (high confidence) FOREIGN_REJECTED across every
+     * table, clearing their translation. Effects of the terminal state:
+     *   - never translated (pending query is status=NOT_TRANSLATED),
+     *   - never propagated (sync selects translated <> ''),
+     *   - never served (empty translation → the theme's native string passes
+     *     through, which is already correct for that locale),
+     *   - never re-inserted (the existing row blocks the render buffer).
+     *
+     * It scans NOT_TRANSLATED, MACHINE_TRANSLATED and LT_FAILED rows so garbage
+     * that leaked in before this gate existed also self-heals; HUMAN_REVIEWED and
+     * PREMIUM rows are never touched. Detection results are cached persistently
+     * (each distinct string detected once), and calls are capped per run, so cost
+     * converges to near zero. Off the render hot path; no-ops (fails safe) when
+     * detection is unavailable. Runs first in the batch loop.
+     *
+     * @return int Rows marked FOREIGN_REJECTED this run.
+     */
+    private function reject_foreign_originals( array $lang_keys, $languages ): int {
+        $mt = Transleti_Core::get_instance()->get_component( 'machine_translator' );
+        if ( ! $mt || ! method_exists( $mt, 'detect' ) || ! $mt->is_available() ) {
+            return 0;
+        }
+        $src_iso = $this->source_iso();
+        if ( $src_iso === '' ) {
+            return 0;
+        }
+        $tables = $this->all_dictionary_tables();
+        if ( empty( $tables ) ) {
+            return 0;
+        }
+
+        if ( $this->detect_cache === null ) {
+            $cached             = get_option( 'transleti_detect_cache', [] );
+            $this->detect_cache = is_array( $cached ) ? $cached : [];
+        }
+
+        global $wpdb;
+
+        // 1) Distinct non-ASCII originals in translatable states. ASCII-only
+        //    originals are assumed source-language and skip the detector.
+        $states  = Transleti_Query::NOT_TRANSLATED . ',' . Transleti_Query::MACHINE_TRANSLATED . ',' . Transleti_Query::LT_FAILED;
+        $seen    = [];
+        foreach ( $tables as $t ) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $rows = $wpdb->get_col( "SELECT DISTINCT original FROM `{$t}` WHERE status IN ({$states})" );
+            foreach ( $rows as $o ) {
+                $o = (string) $o;
+                if ( $o === '' || isset( $seen[ $o ] ) || self::original_is_ascii( $o ) ) {
+                    continue;
+                }
+                $seen[ $o ] = true;
+            }
+        }
+        if ( empty( $seen ) ) {
+            return 0;
+        }
+
+        // 2) Detect uncached originals up to the per-run ceiling. Skippable
+        //    patterns (dates/URLs/tokens) are cached as source (never rejected).
+        $calls = 0;
+        foreach ( array_keys( $seen ) as $o ) {
+            $k = md5( $o );
+            if ( isset( $this->detect_cache[ $k ] ) ) {
+                continue;
+            }
+            if ( self::is_skippable_pattern( $o ) ) {
+                $this->detect_cache[ $k ] = [ 'l' => $src_iso, 'c' => 0.0 ];
+                continue;
+            }
+            if ( $calls >= self::FOREIGN_DETECT_LIMIT ) {
+                break;
+            }
+            ++$calls;
+            $d = $mt->detect( $o );
+            if ( ! $d ) {
+                continue; // transport error — retry next run, do not cache
+            }
+            $this->detect_cache[ $k ] = [ 'l' => $d['lang'], 'c' => $d['conf'] ];
+        }
+
+        // 3) Foreign set from the cache.
+        $foreign = [];
+        foreach ( array_keys( $seen ) as $o ) {
+            if ( $this->is_foreign_original( $o ) ) {
+                $foreign[] = $o;
+            }
+        }
+
+        $this->save_detect_cache();
+
+        if ( empty( $foreign ) ) {
+            return 0;
+        }
+
+        // 4) Reject across all tables: terminal status + cleared translation so
+        //    the native locale string shows and nothing re-inserts/serves it.
+        //    HUMAN_REVIEWED(2)/PREMIUM(4)/already-rejected(9) are left untouched.
+        $rejected = 0;
+        foreach ( $tables as $t ) {
+            foreach ( array_chunk( $foreign, 200 ) as $chunk ) {
+                $ph = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                $sql = $wpdb->prepare(
+                    "UPDATE `{$t}` SET status = " . Transleti_Query::FOREIGN_REJECTED . ", translated = ''"
+                    . " WHERE status IN ({$states}) AND original IN ({$ph})",
+                    $chunk
+                );
+                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                $rejected += (int) $wpdb->query( $sql );
+            }
+        }
+        return $rejected;
+    }
+
+    /** Source language ISO-639 code (e.g. 'en'), from settings. */
+    private function source_iso(): string {
+        return substr( (string) ( $this->settings['default_language'] ?? 'en_US' ), 0, 2 );
+    }
+
+    /** True when the string has no non-ASCII bytes. */
+    private static function original_is_ascii( string $s ): bool {
+        return preg_match( '/[^\x00-\x7F]/', $s ) !== 1;
+    }
+
+    /**
+     * Whether a dictionary original has been detected (and cached) as a language
+     * other than the source with high confidence. Used by the gate and as a
+     * propagation guard so garbage that slipped the per-run cap never amplifies.
+     */
+    private function is_foreign_original( string $original ): bool {
+        if ( $this->detect_cache === null ) {
+            return false;
+        }
+        $c = $this->detect_cache[ md5( $original ) ] ?? null;
+        return $c && $c['l'] !== $this->source_iso() && $c['c'] >= self::FOREIGN_CONF_MIN;
+    }
+
+    /** All per-language dictionary tables (excludes the _originals registry). */
+    private function all_dictionary_tables(): array {
+        global $wpdb;
+        $like = $wpdb->esc_like( $wpdb->prefix . 'transleti_dictionary_' ) . '%';
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $like ) );
+        return array_values( array_filter( (array) $tables, static function ( $t ) {
+            return substr( (string) $t, -10 ) !== '_originals' && strpos( (string) $t, 'zztest' ) === false;
+        } ) );
+    }
+
+    /** Persist the detection cache, bounded to the most recent ~8000 entries. */
+    private function save_detect_cache(): void {
+        if ( ! is_array( $this->detect_cache ) ) {
+            return;
+        }
+        if ( count( $this->detect_cache ) > 8000 ) {
+            $this->detect_cache = array_slice( $this->detect_cache, -8000, null, true );
+        }
+        update_option( 'transleti_detect_cache', $this->detect_cache, false );
+    }
+
     private function sync_dict_across_langs( array $lang_keys, $languages ): int {
         global $wpdb;
         if ( empty( $lang_keys ) ) {
@@ -932,6 +1117,12 @@ class Transleti_Batch_Translator {
             // Never amplify a foreign-script original across languages, even if
             // one leaked into a table before the capture guard existed.
             if ( ! self::text_matches_source_script( (string) $original ) ) {
+                continue;
+            }
+            // Latin-script foreign text (tr/ro/vi/...) is invisible to the
+            // script guard; block anything the detect gate flagged as foreign so
+            // garbage that slipped this run's detect cap never amplifies.
+            if ( $this->is_foreign_original( (string) $original ) ) {
                 continue;
             }
             $union_index[ $key ] = $original;

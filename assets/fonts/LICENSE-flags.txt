@@ -1,0 +1,5 @@
+TwemojiCountryFlags.woff2
+Country-flag glyphs from Twemoji (https://github.com/twitter/twemoji),
+packaged by country-flag-emoji-polyfill (https://github.com/talkjs/country-flag-emoji-polyfill).
+Graphics licensed under CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/
+Used to render flag emoji on platforms (e.g. Windows) whose system fonts omit them.

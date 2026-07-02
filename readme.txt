@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.34
+Stable tag: 1.9.35
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -150,6 +150,12 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.35 =
+* Fix: much stronger protection against one language's text mixing into another. Text that your theme or plugin already displayed in the visitor's language is now reliably detected and never re-translated or copied to other languages — including European (Latin-script) languages that earlier checks could not catch — so it simply shows in that language as intended. This runs automatically and cleans up any entries that had already accumulated.
+* Fix: a translation that comes back with characters from the wrong writing system (for example a few stray characters from another alphabet mixed into an otherwise correct result) is now rejected and translated again cleanly, instead of being stored. Your original content is never modified.
+* Fix: brand names such as "WordPress" and "WooCommerce" are now kept intact in every language, including scripts where some engines previously mangled or truncated them (e.g. Thai dropping the final letter). A protected brand that a low-resource model corrupts mid-translation is now recovered automatically instead of leaking a placeholder.
+* New: the language switcher's country flags now load a bundled flag font, so they render on platforms whose system fonts omit flag emoji (Windows and some Linux) instead of showing empty boxes or letters. Scoped to flag characters only; can be turned off with the `transleti_load_flag_font` filter.
 
 = 1.9.34 =
 * New: pages translated into a language whose script your theme font doesn't cover (Hindi and other Indic scripts, Chinese, Japanese, Korean, Arabic, Hebrew, Thai and more) now automatically load a matching high-quality webfont, so the text is fully readable instead of showing empty boxes. Latin, Greek and Cyrillic languages are left untouched, icon fonts are preserved, and it can be turned off with the `transleti_load_webfonts` filter.

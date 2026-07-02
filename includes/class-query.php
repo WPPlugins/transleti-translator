@@ -16,6 +16,15 @@ class Transleti_Query {
     // Premium translation of the home page. Treated like
     // HUMAN_REVIEWED for protection: LibreTranslate must never overwrite it.
     const PREMIUM_TRANSLATED = 4;
+    // Terminal state for a dictionary "original" that language detection found
+    // is NOT the source language (e.g. a theme/WooCommerce .mo rendered the
+    // target-language string natively on a translated page, and the output
+    // buffer captured it as a source original). Never translated, never
+    // propagated, never served (empty translation → the native string passes
+    // through unchanged, which is already correct for that locale), and the
+    // existing row stops the render buffer from re-inserting it. See
+    // Transleti_Batch_Translator::reject_foreign_originals().
+    const FOREIGN_REJECTED  = 9;
 
     const BLOCK_REGULAR     = 0;
     const BLOCK_ACTIVE      = 1;
@@ -246,6 +255,20 @@ class Transleti_Query {
      */
     public function update_translation( int $id, string $translated, int $status, string $lang_code ): bool {
         $table = $this->get_table_name( $lang_code );
+
+        // A machine translation must NEVER clobber a human-reviewed, premium, or
+        // foreign-rejected row (e.g. LibreTranslate overwriting the premium home
+        // title, or reviving a rejected foreign original). Higher-authority
+        // writes (human edits, premium results) update unconditionally.
+        if ( $status === self::MACHINE_TRANSLATED ) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $result = $this->db->query( $this->db->prepare(
+                "UPDATE `{$table}` SET translated = %s, status = %d WHERE id = %d AND status NOT IN (%d, %d, %d)",
+                $translated, $status, $id, self::HUMAN_REVIEWED, self::PREMIUM_TRANSLATED, self::FOREIGN_REJECTED
+            ) );
+            return $result !== false;
+        }
+
         $result = $this->db->update(
             $table,
             [ 'translated' => $translated, 'status' => $status ],

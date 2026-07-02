@@ -369,8 +369,22 @@ class Transleti_Premium_Worker {
                     // unchanged and fine to keep.
                     $is_echo = ( $text !== '' && $text === (string) $row->original && ! self::is_volatile( $text ) );
 
-                    // Accept only a real translation; reject empties + chatter + echoes.
-                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $is_echo );
+                    $iso = substr( (string) $row->lang, 0, 2 );
+
+                    // Foreign-script guard: the premium engine occasionally mixes
+                    // a wrong script into an otherwise on-target string (e.g. a
+                    // Thai title with Japanese kanji "翻訳"). Reject it so it
+                    // retries and, failing that, falls back to LibreTranslate.
+                    $foreign = ( $text !== '' && Transleti_Machine_Translator::contains_foreign_script( $text, $iso ) );
+
+                    // Wrong-language guard: for a non-Latin target the result must
+                    // contain that script. A non-echo Latin-only result means the
+                    // engine answered in the wrong language (e.g. Vietnamese "Tài
+                    // khoản của tôi" for a Thai page) — reject so LT covers it.
+                    $wrong_lang = ( $text !== '' && ! $is_echo && ! Transleti_Machine_Translator::target_uses_own_script( $text, $iso ) );
+
+                    // Accept only a real translation; reject empties + chatter + echoes + foreign/wrong-language script.
+                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $is_echo && ! $foreign && ! $wrong_lang );
 
                     if ( $good ) {
                         if ( $row->store === 'gettext' ) {

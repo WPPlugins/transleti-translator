@@ -82,13 +82,24 @@ class Transleti_Webfonts {
     public static function render_head(): void {
         global $transleti_current_language;
 
+        $settings = get_option( 'transleti_settings', [] );
+        $enabled  = ! isset( $settings['load_webfonts'] ) || $settings['load_webfonts'] !== 'no';
+
+        // Flag font — emit on every frontend page (independent of the current
+        // language). The language switcher renders country flags as emoji, which
+        // platforms whose system fonts omit them (Windows, minimal Linux) draw as
+        // empty boxes/letters. Scoped by unicode-range to flag code points only,
+        // so it never touches any other text.
+        /** Filter: return false to skip the switcher flag webfont. */
+        if ( apply_filters( 'transleti_load_flag_font', $enabled ) ) {
+            self::render_flag_font();
+        }
+
         $locale = is_string( $transleti_current_language ?? null ) ? $transleti_current_language : '';
         if ( $locale === '' ) {
             return;
         }
 
-        $settings = get_option( 'transleti_settings', [] );
-        $enabled  = ! isset( $settings['load_webfonts'] ) || $settings['load_webfonts'] !== 'no';
         /** Filter: return false to disable webfont loading entirely. */
         if ( ! apply_filters( 'transleti_load_webfonts', $enabled, $locale ) ) {
             return;
@@ -117,6 +128,26 @@ class Transleti_Webfonts {
             . ".site-content,.wp-block-button__link,.button,.gb-headline,.gb-text"
             . "{font-family:\"%s\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif !important;}</style>\n",
             esc_attr( $name )
+        );
+    }
+
+    /**
+     * Print a bundled flag webfont limited (via unicode-range) to the regional-
+     * indicator and subdivision-flag code points, applied to the switcher's flag
+     * spans. Makes emoji flags render on platforms whose system fonts lack them,
+     * without affecting any other glyph on the page.
+     */
+    private static function render_flag_font(): void {
+        $url = plugins_url( 'assets/fonts/TwemojiCountryFlags.woff2', dirname( __DIR__ ) . '/transleti-translator.php' );
+        printf(
+            "\n<style id=\"transleti-flag-font\">"
+            . "@font-face{font-family:'Twemoji Country Flags';"
+            . "unicode-range:U+1F1E6-1F1FF,U+1F3F4,U+E0062-E007F;"
+            . "src:url('%s') format('woff2');font-display:swap;}"
+            . ".transleti-flag-emoji,.transleti-current-flag"
+            . "{font-family:'Twemoji Country Flags','Noto Color Emoji','Apple Color Emoji','Segoe UI Emoji',sans-serif;}"
+            . "</style>\n",
+            esc_url( $url )
         );
     }
 }
