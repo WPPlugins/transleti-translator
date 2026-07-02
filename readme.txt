@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.32
+Stable tag: 1.9.34
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -150,6 +150,12 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.34 =
+* New: pages translated into a language whose script your theme font doesn't cover (Hindi and other Indic scripts, Chinese, Japanese, Korean, Arabic, Hebrew, Thai and more) now automatically load a matching high-quality webfont, so the text is fully readable instead of showing empty boxes. Latin, Greek and Cyrillic languages are left untouched, icon fonts are preserved, and it can be turned off with the `transleti_load_webfonts` filter.
+
+= 1.9.33 =
+* Fix: prevents translations from one language leaking into another. When a theme or plugin displayed text that was already in a different language (for example a native navigation menu or shop labels), earlier versions could mistake it for source text and copy it into every language, creating a few wrong or foreign-looking entries and wasting translation quota. Such text is now ignored when detected and never copied between languages, and any entries that had already accumulated are cleared automatically when you update. Your original content is never modified.
 
 = 1.9.32 =
 * Change: automatic translations created during the 7-day free trial are now cleared if the trial ends without starting a subscription. This only affects trials that end unpaid — once you have made at least one payment, your translations always stay in your own site and keep working for free, even after a cancellation (see the "Who owns the translations" FAQ). Your original content is never modified.
@@ -297,3 +303,4 @@ Maintenance release with security hardening and Plugin Directory packaging fixes
 
 = 1.0.5 =
 Important multilingual sitemap fix. After upgrading, purge any sitemap cache from your SEO plugin and resubmit the sitemap to Google Search Console.
+

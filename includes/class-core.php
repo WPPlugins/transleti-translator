@@ -217,6 +217,7 @@ class Transleti_Core {
         Transleti_Activator::create_premium_queue_table();
         Transleti_Activator::add_chunk_columns_to_premium_queue();
         Transleti_Activator::dedupe_translation_tables();
+        Transleti_Activator::purge_cross_language_pollution();
 
         update_option( 'transleti_version', TRANSLETI_VERSION );
     }
@@ -523,6 +524,10 @@ class Transleti_Core {
         if ( $this->settings['seo_hreflang'] === 'yes' ) {
             add_action( 'wp_head', [ $url_converter, 'add_hreflang_to_head' ] );
         }
+
+        // Non-Latin webfont: keep translated text readable when the theme font
+        // lacks glyphs for the current script (Devanagari, CJK, Arabic, ...).
+        add_action( 'wp_head', [ 'Transleti_Webfonts', 'render_head' ], 6 );
 
         // Language detection (browser redirect — only for default lang visitors)
         $detection = $this->get_component( 'language_detection' );

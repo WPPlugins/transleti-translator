@@ -929,6 +929,11 @@ class Transleti_Batch_Translator {
             if ( self::is_skippable_pattern( (string) $original ) ) {
                 continue;
             }
+            // Never amplify a foreign-script original across languages, even if
+            // one leaked into a table before the capture guard existed.
+            if ( ! self::text_matches_source_script( (string) $original ) ) {
+                continue;
+            }
             $union_index[ $key ] = $original;
         }
         if ( empty( $union_index ) ) {
@@ -1882,7 +1887,85 @@ class Transleti_Batch_Translator {
         if ( ! preg_match( '/[a-zA-Z\x{00C0}-\x{024F}\x{0400}-\x{04FF}\x{0600}-\x{06FF}\x{3000}-\x{9FFF}\x{AC00}-\x{D7AF}]/u', $text ) ) {
             return false;
         }
+        // Reject text written in a script foreign to the source language —
+        // prevents cross-language dictionary pollution.
+        if ( ! self::text_matches_source_script( $text ) ) {
+            return false;
+        }
         return true;
+    }
+
+    /**
+     * Guard against cross-language dictionary pollution.
+     *
+     * A dictionary/gettext ORIGINAL must be written in the site's SOURCE
+     * language. When a page is rendered in another locale, the output buffer can
+     * contain text a theme/plugin emitted natively in that locale (a per-language
+     * menu, WooCommerce cart labels, an already-localized SEO title) or another
+     * locale's leaked capture. Registering such foreign text as an "original" is
+     * harmful: it never matches the real source string on the page, and
+     * sync_dict_across_langs() then amplifies it into every language, wasting
+     * machine + premium translation on garbage (e.g. Chinese "共计:" → French
+     * "- Oui"). This rejects any text containing letters from a writing system
+     * foreign to the source language. Latin (incl. accents) is always allowed, so
+     * English/European source text passes untouched.
+     *
+     * @return bool True if $text is a plausible source-language original.
+     */
+    public static function text_matches_source_script( string $text ): bool {
+        $ranges = self::source_foreign_ranges();
+        if ( $ranges === '' ) {
+            return true; // Nothing foreign to forbid — do not block.
+        }
+        return ! preg_match( '/[' . $ranges . ']/u', $text );
+    }
+
+    /**
+     * Character-class ranges (bracket contents, e.g. "\x{AC00}-\x{D7A3}...") of
+     * every writing system FOREIGN to the site's source language. Returns '' for
+     * a degenerate config. The `\x{...}` form is understood by both PHP PCRE and
+     * MariaDB REGEXP, so callers can build either `/[...]/u` (PHP) or a SQL
+     * `REGEXP '[...]'` from the same string. Cached per request.
+     */
+    public static function source_foreign_ranges(): string {
+        static $ranges = null;
+        if ( $ranges !== null ) {
+            return $ranges;
+        }
+        // Hard scripts whose presence unambiguously identifies a writing system.
+        // Latin (incl. accents) is intentionally absent (never forbidden).
+        $scripts = [
+            'cjk'        => '\x{3000}-\x{303F}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{F900}-\x{FAFF}\x{FF00}-\x{FFEF}',
+            'kana'       => '\x{3040}-\x{30FF}',
+            'hangul'     => '\x{1100}-\x{11FF}\x{3130}-\x{318F}\x{AC00}-\x{D7A3}',
+            'cyrillic'   => '\x{0400}-\x{052F}',
+            'greek'      => '\x{0370}-\x{03FF}\x{1F00}-\x{1FFF}',
+            'arabic'     => '\x{0600}-\x{06FF}\x{0750}-\x{077F}\x{FB50}-\x{FDFF}\x{FE70}-\x{FEFF}',
+            'hebrew'     => '\x{0590}-\x{05FF}',
+            'devanagari' => '\x{0900}-\x{097F}',
+            'thai'       => '\x{0E00}-\x{0E7F}',
+        ];
+        $settings = get_option( 'transleti_settings', [] );
+        $locale   = isset( $settings['default_language'] ) ? (string) $settings['default_language'] : 'en_US';
+        $lang     = strtolower( substr( $locale, 0, 2 ) );
+        // Scripts the source language legitimately uses (allowed through).
+        $native = [
+            'zh' => [ 'cjk' ], 'ja' => [ 'cjk', 'kana' ], 'ko' => [ 'hangul' ],
+            'ru' => [ 'cyrillic' ], 'uk' => [ 'cyrillic' ], 'bg' => [ 'cyrillic' ],
+            'sr' => [ 'cyrillic' ], 'mk' => [ 'cyrillic' ], 'be' => [ 'cyrillic' ],
+            'el' => [ 'greek' ], 'ar' => [ 'arabic' ], 'fa' => [ 'arabic' ], 'ur' => [ 'arabic' ],
+            'he' => [ 'hebrew' ], 'hi' => [ 'devanagari' ], 'mr' => [ 'devanagari' ],
+            'ne' => [ 'devanagari' ], 'th' => [ 'thai' ],
+        ];
+        $allowed = $native[ $lang ] ?? [];
+        $out     = '';
+        foreach ( $scripts as $name => $range ) {
+            if ( ! in_array( $name, $allowed, true ) ) {
+                $out .= $range;
+            }
+        }
+        $ranges = $out;
+        return $ranges;
     }
 
     /**

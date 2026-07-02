@@ -799,6 +799,14 @@ class Transleti_Translation_Render {
             return false;
         }
 
+        // Reject text written in a script foreign to the source language. On a
+        // translated page the buffer can contain text a theme/plugin emitted
+        // natively in the current locale; capturing it as a source "original"
+        // pollutes the dictionary and gets amplified to every language.
+        if ( ! Transleti_Batch_Translator::text_matches_source_script( $text ) ) {
+            return false;
+        }
+
         return true;
     }
 

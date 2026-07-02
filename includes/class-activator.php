@@ -388,6 +388,98 @@ class Transleti_Activator {
     }
 
     /**
+     * One-time cleanup of cross-language pollution: dictionary/gettext rows whose
+     * `original` is written in a script FOREIGN to the site's source language.
+     *
+     * These leak in when a translated page's buffer contains text a theme/plugin
+     * emitted natively in another locale; older builds captured it as a source
+     * "original" and amplified it into every language (wasting machine + premium
+     * translation and producing nonsense rows). The capture + propagation guards
+     * (Transleti_Batch_Translator::text_matches_source_script) stop new leaks;
+     * this clears any that already accumulated. It is source-language aware (a
+     * non-Latin source site, e.g. Japanese, keeps its own script and only loses
+     * genuinely foreign rows) and PORTABLE: the script test runs in PHP, never via
+     * a server-side REGEXP, so it behaves identically on MySQL 5.7 / 8 and MariaDB
+     * (MySQL 5.7's POSIX REGEXP does not understand \x{...} ranges). A per-table
+     * safety cap and a "source language must be known" guard make it safe by
+     * construction. Guarded to run once.
+     */
+    public static function purge_cross_language_pollution(): void {
+        if ( get_option( 'transleti_xlang_purge_done' ) ) {
+            return;
+        }
+
+        // Without a known source language we cannot tell foreign text from
+        // legitimate content — skip WITHOUT marking done, so a correctly
+        // configured later upgrade can still clean up.
+        $settings = get_option( 'transleti_settings', [] );
+        if ( empty( $settings['default_language'] ) ) {
+            return;
+        }
+
+        // Degenerate config (nothing is "foreign" for this source) — mark done.
+        if ( ! class_exists( 'Transleti_Batch_Translator' )
+            || Transleti_Batch_Translator::source_foreign_ranges() === '' ) {
+            update_option( 'transleti_xlang_purge_done', '1', true );
+            return;
+        }
+
+        global $wpdb;
+        // Never delete an implausible share of a table — protects against a
+        // misconfigured source language or any future bug in the script check.
+        $max_fraction = 0.40;
+
+        // One-time data migration on plugin upgrade — intentional direct writes.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        foreach ( [ 'transleti_dictionary_%', 'transleti_gettext_%' ] as $pattern ) {
+            $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $pattern ) );
+            foreach ( (array) $tables as $table ) {
+                if ( substr( $table, -10 ) === '_originals' ) {
+                    continue; // Source registry — never touch.
+                }
+                $total = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
+                if ( $total === 0 ) {
+                    continue;
+                }
+
+                // Page through the table and test each original in PHP.
+                $foreign = [];
+                $offset  = 0;
+                $page    = 2000;
+                do {
+                    $rows = $wpdb->get_results( $wpdb->prepare(
+                        "SELECT id, original FROM `{$table}` ORDER BY id LIMIT %d OFFSET %d",
+                        $page,
+                        $offset
+                    ) );
+                    foreach ( (array) $rows as $r ) {
+                        if ( ! Transleti_Batch_Translator::text_matches_source_script( (string) $r->original ) ) {
+                            $foreign[] = (int) $r->id;
+                        }
+                    }
+                    $offset += $page;
+                } while ( is_array( $rows ) && count( $rows ) === $page );
+
+                if ( empty( $foreign ) ) {
+                    continue;
+                }
+                // Safety cap: if this looks like too much of the table, leave it
+                // alone rather than risk deleting legitimate content.
+                if ( count( $foreign ) > (int) ceil( $total * $max_fraction ) ) {
+                    continue;
+                }
+                foreach ( array_chunk( $foreign, 500 ) as $chunk ) {
+                    $ids = implode( ',', array_map( 'intval', $chunk ) );
+                    $wpdb->query( "DELETE FROM `{$table}` WHERE id IN ({$ids})" );
+                }
+            }
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        update_option( 'transleti_xlang_purge_done', '1', true );
+    }
+
+    /**
      * Create the image translations table.
      */
     public static function create_image_translations_table(): void {

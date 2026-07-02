@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Transleti Translator – Multilingual & Automatic Translation
  * Description: Free multilingual WordPress plugin — translate manually for free, or unlock unlimited automatic translation with a 7-day free trial (no card required).
- * Version: 1.9.32
+ * Version: 1.9.34
  * Author: Transleti
  * Author URI: https://transleti.com
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'TRANSLETI_VERSION', '1.9.32' );
+define( 'TRANSLETI_VERSION', '1.9.34' );
 define( 'TRANSLETI_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
