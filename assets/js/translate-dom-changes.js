@@ -30,7 +30,19 @@
     /**
      * Get the element's original text content (trimmed).
      */
+    function decodeUtf8Base64(b64) {
+        // atob yields a binary string; reconstruct the original UTF-8 text.
+        return decodeURIComponent(escape(window.atob(b64)));
+    }
+
     function getOriginalText(el) {
+        // Preview render tags each node with its true SOURCE string (base64) so
+        // the editor identifies the real dictionary row, not the translation that
+        // is displayed on the page. Prefer it whenever present.
+        var src = el.getAttribute && el.getAttribute('data-transleti-original');
+        if (src) {
+            try { return decodeUtf8Base64(src).trim(); } catch (e) { /* fall back below */ }
+        }
         // For inputs, use value/placeholder
         if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
             return (el.value || el.placeholder || '').trim();

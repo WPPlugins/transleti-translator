@@ -4,7 +4,7 @@ Tags: translate, translation, multilingual, automatic-translation, woocommerce
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.36
+Stable tag: 1.9.37
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -150,6 +150,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.37 =
+* Fix: corrections made in the visual (in-page) translation editor now reliably apply. Previously, editing some text directly on an already-translated page could save your change against the wrong entry and appear to do nothing; the editor now matches the edit to the correct source string and updates it.
 
 = 1.9.36 =
 * Fix: per-language progress now reaches 100% correctly. Entries that were intentionally set aside — untranslatable strings and text detected as belonging to another language — no longer hold the bar below 100%, since there is no further work to do on them.

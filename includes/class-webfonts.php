@@ -117,6 +117,9 @@ class Transleti_Webfonts {
         $href = 'https://fonts.googleapis.com/css2?family=' . $family . '&display=swap';
 
         echo "\n<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n";
+        // Emitted into the translated-page output buffer after wp_head has already
+        // run, so wp_enqueue_style() is no longer available; href is escaped via esc_url().
+        // phpcs:ignore WordPress.WP.EnqueuedResources.NonEnqueuedStylesheet
         echo '<link rel="stylesheet" href="' . esc_url( $href ) . "\">\n";
         // Override body + containers + form controls + headings only; inheritance
         // carries the font to inline text. Icon elements keep their own family.

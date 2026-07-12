@@ -274,6 +274,9 @@ class Transleti_Translation_Render {
                         $tid = Transleti_Translation_Editor::next_translate_id();
                         $parent->setAttribute( 'data-transleti-translate-id', $tid );
                         $parent->setAttribute( 'data-transleti-node-group', 'text' );
+                        // Carry the true source string (base64) so the editor identifies
+                        // the real dictionary row instead of the displayed translation.
+                        $parent->setAttribute( 'data-transleti-original', base64_encode( $translatable[ $i ] ) );
                     }
                 }
                 if ( $translation !== null ) {
@@ -288,6 +291,7 @@ class Transleti_Translation_Render {
                     $tid = Transleti_Translation_Editor::next_translate_id();
                     $node_info['node']->setAttribute( 'data-transleti-translate-id-' . $node_info['attr'], $tid );
                     $node_info['node']->setAttribute( 'data-transleti-node-group', $this->get_node_group( $node_info['attr'] ) );
+                    $node_info['node']->setAttribute( 'data-transleti-original', base64_encode( $translatable[ $i ] ) );
                 }
                 if ( $translation !== null ) {
                     $node_info['node']->setAttribute(
@@ -299,6 +303,7 @@ class Transleti_Translation_Render {
                 if ( $is_preview ) {
                     $node_info['node']->setAttribute( 'data-transleti-translate-id', Transleti_Translation_Editor::next_translate_id() );
                     $node_info['node']->setAttribute( 'data-transleti-node-group', 'meta' );
+                    $node_info['node']->setAttribute( 'data-transleti-original', base64_encode( $translatable[ $i ] ) );
                 }
                 if ( $translation !== null ) {
                     $node_info['node']->nodeValue = $translation;

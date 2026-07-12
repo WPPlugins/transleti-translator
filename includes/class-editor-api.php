@@ -131,6 +131,28 @@ class Transleti_Editor_Api {
                 // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
             }
 
+            // Phantom-edit guard: the inline/visual editor renders the page in the
+            // target language, so it can post the TRANSLATED text as `original`
+            // when a source node isn't tagged. The lookup above then finds nothing
+            // and the code below would INSERT a phantom row (original=<translated
+            // text>) that never affects rendering — the edit silently doesn't apply.
+            // If the posted "original" is not a known source but uniquely matches
+            // one existing row's translated value, that row is the real target;
+            // update it instead of creating a phantom.
+            if ( $string_id === 0 && preg_match( '/^[a-z0-9_]+$/', $iso ) ) {
+                global $wpdb;
+                $table = $wpdb->prefix . 'transleti_dictionary_' . $iso;
+                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+                $translated_matches = $wpdb->get_col( $wpdb->prepare(
+                    "SELECT id FROM `{$table}` WHERE translated = %s AND translated <> '' LIMIT 2",
+                    $original
+                ) );
+                // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+                if ( count( $translated_matches ) === 1 ) {
+                    $string_id = (int) $translated_matches[0];
+                }
+            }
+
             if ( $string_id > 0 ) {
                 // Update existing (stuck or otherwise)
                 $query->update_translation( $string_id, $translated, Transleti_Query::HUMAN_REVIEWED, $iso );
