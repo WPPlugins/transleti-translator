@@ -38,7 +38,7 @@ class Transleti_Editor_Api {
         // Originals may contain HTML/markup; wp_unslash each entry but keep
         // formatting. wp_kses_post() sanitises each leaf. Storage goes through
         // $wpdb->prepare().
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash
         $originals_raw = isset( $_POST['originals'] ) && is_array( $_POST['originals'] ) ? $_POST['originals'] : [];
         $originals = array_map( 'wp_kses_post', array_map( 'wp_unslash', $originals_raw ) );
         // phpcs:enable WordPress.Security.NonceVerification.Missing
@@ -123,7 +123,7 @@ class Transleti_Editor_Api {
             if ( $string_id === 0 && preg_match( '/^[a-z0-9_]+$/', $iso ) ) {
                 global $wpdb;
                 $table = $wpdb->prefix . 'transleti_dictionary_' . $iso;
-                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                 $string_id = (int) $wpdb->get_var( $wpdb->prepare(
                     "SELECT id FROM `{$table}` WHERE original = %s ORDER BY id ASC LIMIT 1",
                     $original
@@ -142,7 +142,7 @@ class Transleti_Editor_Api {
             if ( $string_id === 0 && preg_match( '/^[a-z0-9_]+$/', $iso ) ) {
                 global $wpdb;
                 $table = $wpdb->prefix . 'transleti_dictionary_' . $iso;
-                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                 $translated_matches = $wpdb->get_col( $wpdb->prepare(
                     "SELECT id FROM `{$table}` WHERE translated = %s AND translated <> '' LIMIT 2",
                     $original
@@ -202,7 +202,7 @@ class Transleti_Editor_Api {
         $table = $wpdb->prefix . 'transleti_dictionary_' . esc_sql( $iso );
 
         // Check if table exists
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         if ( $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $table ) ) !== $table ) {
             wp_send_json_success( [ 'strings' => [], 'total' => 0, 'pages' => 0 ] );
         }
@@ -239,7 +239,7 @@ class Transleti_Editor_Api {
         // $table esc_sql'd; $where built from constants/placeholders; live admin
         // editor query so the WP object cache layer doesn't apply.
         $count_sql = "SELECT COUNT(*) FROM `{$table}` WHERE {$where}";
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $total = empty( $params )
             ? (int) $wpdb->get_var( $count_sql )
             : (int) $wpdb->get_var( $wpdb->prepare( $count_sql, ...$params ) );
@@ -249,7 +249,7 @@ class Transleti_Editor_Api {
         $offset = ( $page - 1 ) * $per_page;
         $query_sql = "SELECT id, original, translated, status FROM `{$table}` WHERE {$where} ORDER BY id DESC LIMIT %d OFFSET %d";
         $all_params = array_merge( $params, [ $per_page, $offset ] );
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $rows = $wpdb->get_results( $wpdb->prepare( $query_sql, ...$all_params ) );
         // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 

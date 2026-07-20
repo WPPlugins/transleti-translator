@@ -4,6 +4,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// This file makes intentional direct database queries (custom tables and
+// performance-sensitive lookups) for which no caching-friendly WordPress API
+// fits the plugin's needs. Plugin Check's DirectDatabaseQuery notices are
+// acknowledged for the whole file; SQL is still built with $wpdb->prepare().
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 /**
  * Trial purge — empties the stored translations when a free trial ends WITHOUT
  * any payment, so the 7-day trial cannot be used to translate a whole site and
@@ -40,7 +47,12 @@ class Transleti_Trial_Purge {
     }
 
     private static function enabled(): bool {
-        return ! defined( 'TRANSLETI_TRIAL_PURGE_ENABLED' ) || TRANSLETI_TRIAL_PURGE_ENABLED;
+        // Trial retired 2026-07-17 (replaced by a 14-day money-back guarantee).
+        // The translation-purge feature is permanently DISABLED: a user's
+        // translations are always theirs (see public FAQ/Terms). The gateway
+        // also no longer emits purge_eligible, so this is belt-and-suspenders.
+        // The class is kept inert for now and will be removed in a later cleanup.
+        return false;
     }
 
     /**
@@ -117,7 +129,7 @@ class Transleti_Trial_Purge {
         // valid query placeholders and are built only from $wpdb->prefix plus a
         // hardcoded base (or returned by SHOW TABLES) — never from user input —
         // so interpolation is safe. There is no object cache to invalidate here.
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         foreach ( [ 'transleti_dictionary_', 'transleti_gettext_' ] as $base ) {
             $like   = $wpdb->esc_like( $wpdb->prefix . $base ) . '%';
             $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $like ) );

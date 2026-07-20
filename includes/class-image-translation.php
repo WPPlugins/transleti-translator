@@ -95,7 +95,7 @@ class Transleti_Image_Translation {
         $hash  = self::hash_url( $url );
 
         // Table name from self::table_name() ($wpdb->prefix + hard-coded suffix); read query, no caching.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $row = $wpdb->get_row( $wpdb->prepare(
             "SELECT translated_url FROM `{$table}` WHERE url_hash = %s AND lang = %s LIMIT 1",
             $hash,
@@ -152,7 +152,7 @@ class Transleti_Image_Translation {
         $params[]     = $lang;
 
         // Table name from self::table_name(); placeholders are %s tokens; values bound via prepare().
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $rows = $wpdb->get_results( $wpdb->prepare(
             "SELECT url_hash, translated_url FROM `{$table}` WHERE url_hash IN ({$placeholders}) AND lang = %s",
             $params
@@ -241,7 +241,7 @@ class Transleti_Image_Translation {
         // Table name comes from self::table_name() which uses $wpdb->prefix
         // and a hard-coded suffix; no untrusted input flows into the table
         // identifier. Values are bound through $wpdb->prepare() below.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO `{$table}` (url_hash, original_url, lang, translated_url, created_at) VALUES " . implode( ',', $values ), $params ) );
         // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
@@ -259,7 +259,7 @@ class Transleti_Image_Translation {
         $hash  = self::hash_url( $original_url );
 
         // Table name from self::table_name(); read query.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $existing = $wpdb->get_var( $wpdb->prepare(
             "SELECT id FROM `{$table}` WHERE url_hash = %s AND lang = %s LIMIT 1",
             $hash,
@@ -268,7 +268,7 @@ class Transleti_Image_Translation {
         // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 
         // Custom plugin table; $wpdb->update/insert handle escaping internally.
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         if ( $existing ) {
             $ok = (bool) $wpdb->update(
                 $table,
@@ -302,7 +302,7 @@ class Transleti_Image_Translation {
         $table = self::table_name();
         // Clear cache entry
         // Table name from self::table_name(); read query.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $row = $wpdb->get_row( $wpdb->prepare(
             "SELECT original_url, lang FROM `{$table}` WHERE id = %d",
             $id
@@ -311,7 +311,7 @@ class Transleti_Image_Translation {
         if ( $row ) {
             unset( $this->lookup_cache[ $row->original_url ][ $row->lang ] );
         }
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         return (bool) $wpdb->delete( $table, [ 'id' => $id ], [ '%d' ] );
     }
 
@@ -325,7 +325,7 @@ class Transleti_Image_Translation {
         global $wpdb;
         $table = self::table_name();
         unset( $this->lookup_cache[ $original_url ] );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         return false !== $wpdb->delete( $table, [ 'url_hash' => self::hash_url( $original_url ) ], [ '%s' ] );
     }
 
@@ -339,8 +339,9 @@ class Transleti_Image_Translation {
         global $wpdb;
         $table = self::table_name();
         // Table name from self::table_name(); admin tab read; no params, no caching.
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $rows  = $wpdb->get_results( "SELECT id, original_url, lang, translated_url FROM `{$table}` ORDER BY original_url ASC, lang ASC" );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
         $grouped = [];
         foreach ( (array) $rows as $r ) {
@@ -364,15 +365,17 @@ class Transleti_Image_Translation {
         global $wpdb;
         $table = self::table_name();
         // Table name from self::table_name(); count query, no params.
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-        return (int) $wpdb->get_var( "SELECT COUNT(DISTINCT url_hash) FROM `{$table}`" );
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $count_distinct = (int) $wpdb->get_var( "SELECT COUNT(DISTINCT url_hash) FROM `{$table}`" );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        return $count_distinct;
     }
 
     public function count_translated_for_lang( string $lang ): int {
         global $wpdb;
         $table = self::table_name();
         // Table name from self::table_name(); count with bound %s.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         return (int) $wpdb->get_var( $wpdb->prepare(
             "SELECT COUNT(*) FROM `{$table}` WHERE lang = %s AND translated_url <> ''",
             $lang

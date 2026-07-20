@@ -4,6 +4,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// This file makes intentional direct database queries (custom tables and
+// performance-sensitive lookups) for which no caching-friendly WordPress API
+// fits the plugin's needs. Plugin Check's DirectDatabaseQuery notices are
+// acknowledged for the whole file; SQL is still built with $wpdb->prepare().
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 /**
  * Collects a diagnostic snapshot of the site and Transleti state for support.
  * No secrets are included (api_key is sent separately as auth, not as data).
@@ -92,7 +99,7 @@ class Transleti_Diagnostic_Report {
 
         // Diagnostic snapshot: counts across plugin's custom tables. All identifiers are
         // built from $wpdb->prefix or self::locale_to_iso() (sanitized), no user input.
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $total_posts = (int) $wpdb->get_var(
             "SELECT COUNT(*) FROM {$wpdb->posts}
              WHERE post_status = 'publish' AND post_type IN ('post','page')"

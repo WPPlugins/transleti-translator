@@ -4,6 +4,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// This file makes intentional direct database queries (custom tables and
+// performance-sensitive lookups) for which no caching-friendly WordPress API
+// fits the plugin's needs. Plugin Check's DirectDatabaseQuery notices are
+// acknowledged for the whole file; SQL is still built with $wpdb->prepare().
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 /**
  * Term slug + name translation for taxonomies (post_tag, category).
  *
@@ -107,7 +114,7 @@ class Transleti_Term_Translator {
             // query without firing a meta_query (which is itself a JOIN of the same
             // shape). Write-path: NOT cached — a stale cache here would let two
             // terms share a translated slug and silently break per-language routing.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- justified above.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- justified above.
             $exists = (int) $wpdb->get_var(
                 $wpdb->prepare(
                     "SELECT tm.term_id FROM {$wpdb->termmeta} tm
@@ -121,7 +128,7 @@ class Transleti_Term_Translator {
             // get_term_by('slug', ...) returns one term but can't exclude $term_id
             // in the SQL, forcing a fetch-then-filter that defeats the LIMIT 1.
             // Write-path: NOT cached for the same reason as above.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- justified above.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- justified above.
             $native_exists = (int) $wpdb->get_var(
                 $wpdb->prepare(
                     "SELECT t.term_id FROM {$wpdb->terms} t
@@ -168,18 +175,31 @@ class Transleti_Term_Translator {
             if ( $target_lang === $source_lang ) {
                 continue;
             }
-            $iso = $languages->get_iso_code( $target_lang );
+            $iso      = $languages->get_iso_code( $target_lang );
+            $same_key = '_transleti_term_same_' . $iso;
 
             // Skip if already translated.
             if ( $this->get_translated_name( $term_id, $iso ) !== '' ) {
                 continue;
             }
 
-            $translated_name = $mt->translate_single( $term->name, $target_lang, $source_lang );
-            if ( ! $translated_name || $translated_name === $term->name ) {
+            // Skip if we already established that the machine translation is
+            // identical to the source in this language (a brand name, or a word
+            // that is the same — e.g. "Uncategorized"). Keyed to the source name
+            // so renaming the term re-attempts it. Without this the engine is
+            // re-hit on every term edit for a result that never changes.
+            if ( get_term_meta( $term_id, $same_key, true ) === md5( $term->name ) ) {
                 continue;
             }
 
+            $translated_name = $mt->translate_single( $term->name, $target_lang, $source_lang );
+            if ( ! $translated_name || $translated_name === $term->name ) {
+                update_term_meta( $term_id, $same_key, md5( $term->name ) );
+                continue;
+            }
+
+            // Real translation landed — clear any stale "same" marker and store.
+            delete_term_meta( $term_id, $same_key );
             $this->save_translated_name( $term_id, $iso, $translated_name );
             $this->save_translated_slug( $term_id, $iso, $translated_name, $taxonomy );
         }

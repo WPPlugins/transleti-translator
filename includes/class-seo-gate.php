@@ -4,6 +4,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// This file makes intentional direct database queries (custom tables and
+// performance-sensitive lookups) for which no caching-friendly WordPress API
+// fits the plugin's needs. Plugin Check's DirectDatabaseQuery notices are
+// acknowledged for the whole file; SQL is still built with $wpdb->prepare().
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 /**
  * SEO Gate — prevents untranslated content from being served in secondary
  * languages so bots never index English strings on /es/, /fr/, /pt/ etc.
@@ -138,7 +145,7 @@ class Transleti_Seo_Gate {
         global $wpdb;
         $table = $wpdb->prefix . 'transleti_premium_queue';
         // Existence probe, result cached below; $table is an internal fixed name; $iso is bound.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $exists = $wpdb->get_var(
             $wpdb->prepare(
                 "SELECT 1 FROM `{$table}` WHERE lang = %s AND status IN ( 0, 1 ) LIMIT 1", // 0=pending, 1=submitted

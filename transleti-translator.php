@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Transleti Translator – Multilingual & Automatic Translation
- * Description: Free multilingual WordPress plugin — translate manually for free, or unlock unlimited automatic translation with a 7-day free trial (no card required).
- * Version: 1.9.37
+ * Description: Free multilingual WordPress plugin — translate manually for free, or unlock unlimited automatic translation with a flat-rate API (14-day money-back guarantee). Works standalone or as a translation engine behind WPML.
+ * Version: 1.9.38
  * Author: Transleti
  * Author URI: https://transleti.com
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'TRANSLETI_VERSION', '1.9.37' );
+define( 'TRANSLETI_VERSION', '1.9.38' );
 define( 'TRANSLETI_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -41,6 +41,19 @@ spl_autoload_register( function ( $class ) {
         require_once $file_path;
     }
 } );
+
+/**
+ * Lightweight debug logger used by the WPML connector-mode classes.
+ * No-op unless WP_DEBUG is on. Guarded so it never collides with the legacy
+ * connector plugin if both are ever present.
+ */
+if ( ! function_exists( 'transleti_log' ) ) {
+    function transleti_log( $message ) {
+        if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+            error_log( is_scalar( $message ) ? (string) $message : wp_json_encode( $message ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+        }
+    }
+}
 
 // Activation hook
 register_activation_hook( __FILE__, function () {
@@ -86,8 +99,16 @@ add_action( 'plugins_loaded', function () {
     Transleti_Core::get_instance();
 }, 1 );
 
-// Load deploy + l10n tools in admin (dev only — deploy/ is excluded from SVN).
-if ( is_admin() ) {
+// Load deploy + l10n tools in admin — DEV ENVIRONMENTS ONLY.
+//
+// Two independent guards so end users never see the deploy tool (it registers
+// an admin page + AJAX handlers that run SVN/shell commands on the server):
+//   1) TRANSLETI_DEV must be defined & true in wp-config.php (our machines only);
+//   2) the deploy/ folder must physically exist (it is excluded from the SVN
+//      build, so it is absent on every WordPress.org install).
+// Either guard alone stops the tool from loading, so even an accidental ship of
+// deploy/ stays inert on a normal install that has no TRANSLETI_DEV constant.
+if ( is_admin() && defined( 'TRANSLETI_DEV' ) && TRANSLETI_DEV ) {
     if ( file_exists( TRANSLETI_PLUGIN_DIR . 'deploy/class-deploy-tool.php' ) ) {
         require_once TRANSLETI_PLUGIN_DIR . 'deploy/class-deploy-tool.php';
     }

@@ -4,6 +4,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// This file makes intentional direct database queries (custom tables and
+// performance-sensitive lookups) for which no caching-friendly WordPress API
+// fits the plugin's needs. Plugin Check's DirectDatabaseQuery notices are
+// acknowledged for the whole file; SQL is still built with $wpdb->prepare().
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 /**
  * Handles URL language prefixing and detection.
  */
@@ -407,7 +414,7 @@ class Transleti_Url_Converter {
             }
             $cache_key = $iso . '|' . $seg;
             if ( ! array_key_exists( $cache_key, $cache ) ) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $post_id = (int) $wpdb->get_var( $wpdb->prepare(
                     "SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND post_status IN ('publish','private') ORDER BY ID ASC LIMIT 1",
                     $seg

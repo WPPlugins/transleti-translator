@@ -4,6 +4,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// This file makes intentional direct database queries (custom tables and
+// performance-sensitive lookups) for which no caching-friendly WordPress API
+// fits the plugin's needs. Plugin Check's DirectDatabaseQuery notices are
+// acknowledged for the whole file; SQL is still built with $wpdb->prepare().
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 /**
  * SEO Pack — slug translation, SEO meta, XML sitemap, hreflang.
  *
@@ -72,7 +79,7 @@ class Transleti_Seo_Pack {
 
         while ( true ) {
             // Slug collision check across plugin meta + native posts; values bound via prepare().
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $existing = $wpdb->get_var( $wpdb->prepare(
                 "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %s AND post_id != %d LIMIT 1",
                 $meta_key,
@@ -81,7 +88,7 @@ class Transleti_Seo_Pack {
             ) );
 
             // Also check native WP slugs to avoid collisions
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $wp_existing = $wpdb->get_var( $wpdb->prepare(
                 "SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND ID != %d AND post_status IN ('publish','draft','pending') LIMIT 1",
                 $slug,
@@ -241,7 +248,7 @@ class Transleti_Seo_Pack {
 
         $meta_key = '_transleti_slug_' . $lang_iso;
         // Reverse slug lookup; values bound via prepare().
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $post_id = $wpdb->get_var( $wpdb->prepare(
             "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %s LIMIT 1",
             $meta_key,

@@ -221,7 +221,7 @@ class Transleti_Batch_Translator {
         // Give ourselves room to run a full 50-second budget below without PHP
         // killing us at the default 30s execution cap.
         if ( function_exists( 'set_time_limit' ) ) {
-            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged,WordPress.PHP.NoSilencedErrors.Discouraged
+            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged, WordPress.PHP.NoSilencedErrors.Discouraged
             @set_time_limit( 120 );
         }
 
@@ -442,7 +442,7 @@ class Transleti_Batch_Translator {
             }
             $table = $wpdb->prefix . 'transleti_dictionary_' . $sk;
 
-            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
             if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
                 continue;
             }
@@ -491,7 +491,7 @@ class Transleti_Batch_Translator {
                 if ( ! $has_parent ) {
                     continue;
                 }
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $wpdb->update(
                     $table,
                     [
@@ -524,7 +524,7 @@ class Transleti_Batch_Translator {
         $placeholders = implode(',', array_fill(0, count($post_types), '%s'));
         $params = array_merge($post_types, [$hash_key, self::BATCH_SIZE * 3]);
         // Built with %s/%d placeholders bound below; tables are core $wpdb->posts/$wpdb->postmeta.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $post_ids = $wpdb->get_col( $wpdb->prepare(
             "SELECT p.ID FROM {$wpdb->posts} p
              WHERE p.post_status = 'publish'
@@ -565,7 +565,7 @@ class Transleti_Batch_Translator {
 
         $table = $wpdb->prefix . 'transleti_gettext_' . sanitize_key( $iso );
         // $table built from $wpdb->prefix + sanitize_key($iso); existence check.
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
             return [ [], [] ];
         }
@@ -601,7 +601,7 @@ class Transleti_Batch_Translator {
         if ( ! empty( $skip_ids ) ) {
             $ids_csv = implode( ',', array_map( 'intval', $skip_ids ) );
             // $table built above from $wpdb->prefix + sanitize_key($iso); $ids_csv is intval-cast.
-            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $wpdb->query( $wpdb->prepare(
                 "UPDATE `{$table}` SET translated = original, status = %d, attempts = 0 WHERE id IN ({$ids_csv})",
                 Transleti_Query::MACHINE_TRANSLATED
@@ -697,7 +697,7 @@ class Transleti_Batch_Translator {
             }
             foreach ( [ 'gettext', 'dictionary' ] as $kind ) {
                 $table = $wpdb->prefix . 'transleti_' . $kind . '_' . sanitize_key( $sk );
-                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
                     continue;
                 }
@@ -743,7 +743,7 @@ class Transleti_Batch_Translator {
             }
             $table = $wpdb->prefix . 'transleti_gettext_' . sanitize_key( $sk );
             // $table built from $wpdb->prefix + sanitize_key($sk).
-            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
                 continue;
             }
@@ -770,8 +770,10 @@ class Transleti_Batch_Translator {
             $union_parts[] = "SELECT original, domain FROM `{$table}`";
         }
         $union_sql = "SELECT DISTINCT original, domain FROM ( " . implode( ' UNION ALL ', $union_parts ) . " ) AS u";
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table names come from internal get_translation_tables(); no user input. Cache N/A on rolling backfill.
+        // Table names come from internal get_translation_tables(); no user input. Cache N/A on rolling backfill.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $all_originals = $wpdb->get_results( $union_sql );
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         if ( empty( $all_originals ) ) {
             return 0;
         }
@@ -793,8 +795,9 @@ class Transleti_Batch_Translator {
 
             // Find what's already in this lang.
             // $table is from internal $tables map (built from $wpdb->prefix + sanitize_key()).
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $existing_rows = $wpdb->get_results( "SELECT original, domain FROM `{$table}`" );
+            // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $existing_keys = [];
             foreach ( $existing_rows as $r ) {
                 $existing_keys[ md5( $r->original . '||' . ( $r->domain ?? '' ) ) ] = true;
@@ -826,7 +829,7 @@ class Transleti_Batch_Translator {
                     );
                 }
                 // Each $values entry produced by $wpdb->prepare() above. Table from internal config. Cache N/A on bulk insert.
-                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $wpdb->query(
                     "INSERT INTO `{$table}` (original, translated, domain, status) VALUES " . implode( ',', $values )
                 );
@@ -920,8 +923,9 @@ class Transleti_Batch_Translator {
         $states  = Transleti_Query::NOT_TRANSLATED . ',' . Transleti_Query::MACHINE_TRANSLATED . ',' . Transleti_Query::LT_FAILED;
         $seen    = [];
         foreach ( $tables as $t ) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $rows = $wpdb->get_col( "SELECT DISTINCT original FROM `{$t}` WHERE status IN ({$states})" );
+            // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             foreach ( $rows as $o ) {
                 $o = (string) $o;
                 if ( $o === '' || isset( $seen[ $o ] ) || self::original_is_ascii( $o ) ) {
@@ -983,7 +987,7 @@ class Transleti_Batch_Translator {
                 // disable/enable (not a single-line ignore) so every line of the
                 // multi-line statement — including the interpolated identifiers and
                 // the placeholder list — is covered.
-                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $sql = $wpdb->prepare(
                     "UPDATE `{$t}` SET status = " . Transleti_Query::FOREIGN_REJECTED . ", translated = ''"
                     . " WHERE status IN ({$states}) AND original IN ({$ph})",
@@ -1020,7 +1024,7 @@ class Transleti_Batch_Translator {
         $max_fraction = 0.40;
         $deleted      = 0;
 
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         foreach ( $this->all_translation_tables() as $table ) {
             $total = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
             if ( $total === 0 ) {
@@ -1045,7 +1049,7 @@ class Transleti_Batch_Translator {
             foreach ( array_chunk( $ids, 500 ) as $chunk ) {
                 $ph       = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
                 // Internal dictionary table; ids are bound as integers via prepare().
-                // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                // phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $deleted += (int) $wpdb->query( $wpdb->prepare(
                     "DELETE FROM `{$table}` WHERE id IN ({$ph})",
                     $chunk
@@ -1084,7 +1088,7 @@ class Transleti_Batch_Translator {
         $out = [];
         foreach ( [ 'transleti_dictionary_', 'transleti_gettext_' ] as $base ) {
             $like = $wpdb->esc_like( $wpdb->prefix . $base ) . '%';
-            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $like ) );
             // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
             foreach ( (array) $tables as $t ) {
@@ -1123,7 +1127,7 @@ class Transleti_Batch_Translator {
     private function all_dictionary_tables(): array {
         global $wpdb;
         $like = $wpdb->esc_like( $wpdb->prefix . 'transleti_dictionary_' ) . '%';
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $like ) );
         // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
         return array_values( array_filter( (array) $tables, static function ( $t ) {
@@ -1166,7 +1170,7 @@ class Transleti_Batch_Translator {
             }
             $table = $wpdb->prefix . 'transleti_dictionary_' . sanitize_key( $sk );
             // $table built from $wpdb->prefix + sanitize_key($sk).
-            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
                 continue;
             }
@@ -1194,7 +1198,7 @@ class Transleti_Batch_Translator {
         // page and self-discover per-language anyway, so we lose nothing.
         $source_keys = [];
         foreach ( $tables as $table ) {
-            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $rows = $wpdb->get_col( "SELECT DISTINCT original FROM `{$table}` WHERE translated <> '' AND BINARY translated <> BINARY original" );
             // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
             foreach ( $rows as $o ) {
@@ -1212,7 +1216,7 @@ class Transleti_Batch_Translator {
             $union_parts[] = "SELECT original FROM `{$table}`";
         }
         // Table names come from internal storage keys (SHOW TABLES result); no user input.
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $confirmed = $wpdb->get_col(
             "SELECT original FROM ( " . implode( ' UNION ALL ', $union_parts ) . " ) AS u GROUP BY original HAVING COUNT(*) >= 2"
         );
@@ -1252,7 +1256,7 @@ class Transleti_Batch_Translator {
         $total_inserted = 0;
         foreach ( $tables as $sk => $table ) {
             // $table from internal $tables map (built from sanitize_key()).
-            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $existing      = $wpdb->get_col( "SELECT original FROM `{$table}`" );
             $existing_keys = [];
             foreach ( $existing as $o ) {
@@ -1308,7 +1312,7 @@ class Transleti_Batch_Translator {
             }
             foreach ( $row_by_original[ $original ] as $row ) {
                 // Custom plugin table; $wpdb->update handles escaping.
-                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $wpdb->update(
                     $table,
                     [
@@ -1360,7 +1364,7 @@ class Transleti_Batch_Translator {
             return;
         }
         $ids_csv = implode( ',', array_map( 'intval', $row_ids ) );
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $wpdb->query( $wpdb->prepare(
             "UPDATE `{$table}`
              SET attempts = attempts + 1,
@@ -1564,7 +1568,7 @@ class Transleti_Batch_Translator {
             return;
         }
         $ids_csv = implode( ',', array_map( 'intval', $row_ids ) );
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $wpdb->query( $wpdb->prepare(
             "UPDATE `{$table}`
              SET attempts = attempts + 1,
@@ -2068,7 +2072,7 @@ class Transleti_Batch_Translator {
         $params = array_merge( $post_types, $hash_keys, [ $needed ], $exclude_ids, [ self::BATCH_SIZE * 3 ] );
 
         // $pt_ph/$hk_ph/$ex_ph are placeholder lists; values passed to prepare(). Core $wpdb tables.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $ids = $wpdb->get_col( $wpdb->prepare(
             "SELECT p.ID FROM {$wpdb->posts} p
              WHERE p.post_status='publish'
@@ -2344,7 +2348,7 @@ class Transleti_Batch_Translator {
         $gettext_table = $wpdb->prefix . 'transleti_gettext_' . $iso;
 
         // Tables built from $wpdb->prefix + sanitize_key($iso); count queries.
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $dict_count = 0;
         if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $dict_table ) ) === $dict_table ) {
             $dict_count = (int) $wpdb->get_var(
@@ -3016,7 +3020,7 @@ class Transleti_Batch_Translator {
         $meta_key = '_transleti_content_hash_' . $storage_key;
 
         // Count before truncate. Tables built from $wpdb->prefix + storage_key (sanitized).
-        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
         $table = $wpdb->prefix . 'transleti_dictionary_' . $storage_key;
         $dict_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
 
@@ -3082,7 +3086,7 @@ class Transleti_Batch_Translator {
         // Flush OPcache so the PHP process picks up any code changes and
         // drops any in-memory translation arrays (safe to call, no-op if disabled).
         if ( function_exists( 'opcache_reset' ) ) {
-            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged,WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_opcache_reset
+            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged, WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_opcache_reset
             @opcache_reset();
         }
 

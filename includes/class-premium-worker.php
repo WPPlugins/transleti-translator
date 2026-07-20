@@ -17,6 +17,13 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// This file makes intentional direct database queries (custom tables and
+// performance-sensitive lookups) for which no caching-friendly WordPress API
+// fits the plugin's needs. Plugin Check's DirectDatabaseQuery notices are
+// acknowledged for the whole file; SQL is still built with $wpdb->prepare().
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 class Transleti_Premium_Worker {
 
     const ST_PENDING   = 0;
@@ -167,7 +174,7 @@ class Transleti_Premium_Worker {
         $hash = md5( $original );
 
         // $this->table is an internal, fixed name; values are bound via $wpdb->prepare.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         foreach ( $this->target_storage_keys() as $lang ) {
             // INSERT IGNORE: skips if the (store,lang,orig_hash) row already exists,
             // so we never re-queue a string that was already translated or is in flight.
@@ -310,7 +317,7 @@ class Transleti_Premium_Worker {
         global $wpdb;
 
         // $this->table is an internal, fixed name; values are bound via $wpdb->prepare / $wpdb->update.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $batch_ids = $wpdb->get_col( $wpdb->prepare(
             "SELECT DISTINCT batch_id FROM `{$this->table}` WHERE status = %d AND batch_id IS NOT NULL",
             self::ST_SUBMITTED
@@ -442,7 +449,7 @@ class Transleti_Premium_Worker {
         global $wpdb;
 
         // $this->table is an internal, fixed name; values are bound via $wpdb->prepare / $wpdb->update.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $rows = $wpdb->get_results( $wpdb->prepare(
             "SELECT id, lang, original FROM `{$this->table}`
              WHERE status = %d ORDER BY lang ASC, id ASC LIMIT %d",

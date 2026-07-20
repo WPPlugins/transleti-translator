@@ -261,11 +261,12 @@ class Transleti_Query {
         // title, or reviving a rejected foreign original). Higher-authority
         // writes (human edits, premium results) update unconditionally.
         if ( $status === self::MACHINE_TRANSLATED ) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $result = $this->db->query( $this->db->prepare(
                 "UPDATE `{$table}` SET translated = %s, status = %d WHERE id = %d AND status NOT IN (%d, %d, %d)",
                 $translated, $status, $id, self::HUMAN_REVIEWED, self::PREMIUM_TRANSLATED, self::FOREIGN_REJECTED
             ) );
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             return $result !== false;
         }
 

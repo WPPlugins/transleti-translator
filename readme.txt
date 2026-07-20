@@ -1,38 +1,39 @@
 === Transleti Translator – Multilingual & Automatic Translation ===
 Contributors: transleti, grupobouso
-Tags: translate, translation, multilingual, automatic-translation, woocommerce
+Tags: translation, multilingual, automatic-translation, woocommerce, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.37
+Stable tag: 1.9.38
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Translate WordPress into 49 languages — free manual mode, or unlimited automatic translation with a 7-day trial (no card required).
+Translate WordPress into 49 languages — free manual mode, or unlimited automatic translation with a flat-rate API and a 14-day money-back guarantee.
 
 == Description ==
 
 **The plugin is 100% free and GPL.** You can run a fully multilingual WordPress site with manual translations, hreflang sitemap, language switcher and slug translation without ever paying anything or connecting to an external service.
 
-If you also want automatic translation across every language at once, connect the optional Transleti API — flat-rate, unlimited words and languages, with a 7-day free trial. **No card or payment method is required to start the trial**, and **the API is optional**: the manual workflow keeps working forever, including after the trial ends, even if you never subscribe.
+If you also want automatic translation across every language at once, connect the optional Transleti API — flat-rate, unlimited words and languages, backed by a **14-day money-back guarantee**. **The API is optional**: the manual workflow keeps working forever, even if you never subscribe.
 
 Transleti Translator handles posts, pages, custom post types, WooCommerce products, menus, slugs, SEO meta, and theme strings. A built-in visual editor lets you click on any text in the rendered page and refine its translation in a side-by-side panel — useful both for polishing automatic translations and for translating everything by hand.
 
 = Two ways to use it =
 
 * **Manual mode (free, forever)** — edit each translation directly in the WordPress post editor or via the visual front-end editor. No API key, no subscription, no external connection required. Includes the language switcher, hreflang sitemap, slug translation and 49+ pre-defined language slots.
-* **Automatic mode (optional Transleti API)** — connect an API key and the plugin fans out translations to every target language in parallel. Flat-rate, unlimited words, 7-day free trial, no card required to start. If you decide not to subscribe after the trial, the plugin keeps working in manual mode. Manual edits on top of automatic translations are preserved on re-translation.
+* **Automatic mode (optional Transleti API)** — connect an API key and the plugin fans out translations to every target language in parallel. Flat-rate, unlimited words, with a 14-day money-back guarantee. If you decide to stop, the plugin keeps working in manual mode. Manual edits on top of automatic translations are preserved on re-translation.
 
 = Features =
 
 * **Free GPL plugin** — fully functional in manual mode without any external connection or paid service.
 * **Visual translation editor** — open any front-end page in an editor frame, click on any string (titles, paragraphs, menu items, buttons, image alts) and edit its translation in a side panel with live preview.
 * **Manual translation editor** — review and refine translations directly in the WordPress post editor for every language.
-* **Optional unlimited automatic translation** — flat-rate Transleti API subscription, 7-day free trial. No card or payment method required to start the trial; if you do not subscribe, the API simply stops at day 7 and the plugin keeps working in manual mode.
+* **Optional unlimited automatic translation** — flat-rate Transleti API subscription with a 14-day money-back guarantee. If you do not keep the subscription, the API stops and the plugin keeps working in manual mode.
 * **Parallel translation** (API mode) — requests fan out to every target language simultaneously. A site with 10 languages translates in roughly the same time as a site with 1.
 * **Built on open source** — the plugin itself is GPL, fully auditable, no proprietary lock-in.
 * **Theme &amp; builder-agnostic** — works out of the box with Elementor, Divi, Gutenberg, classic editor, GeneratePress and any standards-compliant theme.
-* **WooCommerce ready** — translates product titles, descriptions, attributes and variations.
+* **WooCommerce ready** — translates product titles, descriptions, attributes and variations (with WooCommerce Multilingual & Multicurrency when running in WPML Connector Mode).
+* **WPML Connector Mode** — already using WPML? Keep WPML in charge of your languages, URLs, switcher and stored translations, and let Transleti act purely as the automatic translation engine behind it. Detected and enabled automatically; no double language switching or duplicate URLs.
 
 = Key features =
 
@@ -63,7 +64,7 @@ Transleti Translator handles posts, pages, custom post types, WooCommerce produc
 **Automatic mode (optional API):**
 
 1. Install and activate the plugin.
-2. Sign up at https://transleti.com to get your API key (7 days free, no card required; the API stops automatically at day 7 unless you choose to subscribe).
+2. Sign up at https://transleti.com to get your API key (flat-rate subscription with a 14-day money-back guarantee).
 3. Enter your Transleti API key in the plugin settings.
 4. Choose your default language and the languages you want to publish.
 5. The plugin runs a background job that translates posts, menus, slugs and SEO meta automatically.
@@ -88,15 +89,13 @@ No. The plugin is free GPL software and works fully in manual mode without any e
 
 Yes. Without an API key the plugin runs in manual mode: language switcher, per-language slugs, hreflang sitemap and the manual / visual translation editors all work normally. You simply type translations by hand instead of having the plugin generate them.
 
-= Is there a free trial of the automatic translation API? =
+= How does billing work, and is there a guarantee? =
 
-Yes. New accounts get 7 days of full access when you sign up at https://transleti.com. **No card or payment method is required to start the trial.** After 7 days the API stops working unless you choose to subscribe. The manual workflow always keeps working for free, including after the trial ends.
+The automatic translation API is a flat-rate subscription (unlimited words and languages) that you can start at https://transleti.com. It comes with a **14-day money-back guarantee**: if it isn't for you, ask for a refund within 14 days. The manual workflow always keeps working for free, whether or not you subscribe.
 
-= Who owns the translations, and what happens if I don't subscribe? =
+= Who owns the translations, and what happens if I stop subscribing? =
 
-Your translations are always yours. Once you have made at least one payment, your translated content stays in your own site's database and keeps working in manual mode for free even if you later cancel your subscription — you never lose it.
-
-The only exception is the free trial. If your 7-day trial ends and you never subscribe, the automatic translations generated during the trial are cleared. The trial is meant for evaluating automatic translation, not for translating an entire site for free in one week. Your original content (your posts and pages in the site's main language) is never touched — only the trial's machine-generated translations are removed.
+Your translations are always yours. Your translated content is stored in your own site's database and keeps working in manual mode for free even if you later cancel your subscription — you never lose it. Your original content (your posts and pages in the site's main language) is never touched by the plugin.
 
 = Is the plugin really fast even with many languages? =
 
@@ -104,7 +103,11 @@ Yes. Translation requests for every target language are fanned out in parallel, 
 
 = Does it work with WooCommerce? =
 
-Yes. Product titles, descriptions, short descriptions, attributes and variations are all translated automatically.
+Yes. Product titles, descriptions, short descriptions, attributes and variations are all translated automatically. When you run in WPML Connector Mode, install the free **WooCommerce Multilingual & Multicurrency (WCML)** add-on so WPML registers products, categories and tags as translatable — the plugin then feeds those translations automatically, and each shop only shows the products for the language being viewed.
+
+= I already use WPML. Can I use Transleti just as the translation engine? =
+
+Yes. When WPML (SitePress) is active, Transleti automatically switches to **Connector Mode**: WPML stays in charge of your languages, URLs, language switcher and stored translations, and Transleti works purely as the machine-translation engine behind it — no duplicate switchers or URLs. It translates your posts, pages, custom post types, WooCommerce products (with WCML), taxonomy terms, menus, slugs, SEO meta and interface strings into every WPML language you have set up. You can force plain Standalone mode from the Connector tab if you prefer Transleti to manage languages itself. TranslatePress and Polylang support is coming soon.
 
 = Does it support Elementor, Divi, Gutenberg and the classic editor? =
 
@@ -150,6 +153,13 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.38 =
+* New: **WPML Connector Mode.** If WPML is active, the plugin now detects it and works as WPML's automatic translation engine instead of managing languages itself. WPML keeps full control of your languages, URLs, switcher and stored translations, so there is no conflict, no duplicate switcher and no duplicate URLs. It translates posts, pages, custom post types, taxonomy terms, menus, slugs, SEO meta and interface strings into every WPML language. Enabled automatically; you can force plain Standalone mode from the new Connector tab. Sites without WPML are unaffected and keep running exactly as before.
+* New: **WooCommerce + WPML support.** With WooCommerce Multilingual & Multicurrency (WCML) installed, products, categories and tags are translated automatically, and each shop page correctly shows only the products for the language being viewed (no more all-languages product lists). A translated product stays blocked with a temporary notice until its title and description are ready, so shoppers never see a half-translated page.
+* New: form fields (SureForms) are now translated per language, including placeholder text, instead of falling back to another language.
+* Fix: a newly added language no longer stays stuck behind the "translation in progress" page — the readiness check now ignores strings that are handled elsewhere, so the language goes live as soon as its content is done.
+* Change: the automatic translation API is now a flat-rate subscription with a 14-day money-back guarantee (the previous 7-day trial has been retired). The plugin remains free and fully usable in manual mode.
 
 = 1.9.37 =
 * Fix: corrections made in the visual (in-page) translation editor now reliably apply. Previously, editing some text directly on an already-translated page could save your change against the wrong entry and appear to do nothing; the editor now matches the edit to the correct source string and updates it.

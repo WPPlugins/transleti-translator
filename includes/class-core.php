@@ -4,6 +4,16 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// The Connector-mode code here invokes WPML's own API hooks (e.g. wpml_object_id)
+// by their exact, unprefixed names — they are WPML's public API, not hooks this
+// plugin defines, so the "prefix your hooks" rule does not apply. This file also
+// runs one intentional direct query (the legacy tlt_* → transleti_* meta-key
+// migration, static SQL with no user input) for which no WP API exists.
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared
+
 /**
  * Core plugin class — singleton that initializes all components.
  */
@@ -86,7 +96,7 @@ class Transleti_Core {
             // Rename _tlt_content_hash_* / _tlt_slug_* post-meta in one query.
             // Skipped on sites that never used the legacy prefix.
             global $wpdb;
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
             $wpdb->query(
                 "UPDATE {$wpdb->postmeta}
                     SET meta_key = CONCAT('_transleti_', SUBSTRING(meta_key, 6))
@@ -156,6 +166,17 @@ class Transleti_Core {
      * Lazy: only instantiate what's needed for the current context.
      */
     private function init_components(): void {
+        // CONNECTOR MODE (beta, opt-in, OFF by default): an external multilingual
+        // plugin (WPML/TranslatePress) owns languages, URLs and storage. Load only
+        // the shared pieces and return — NONE of the standalone engine components
+        // below are instantiated, guaranteeing total mutual exclusion. Resolves to
+        // STANDALONE on every install where the beta flag is off, so this branch
+        // is inert in production. See Transleti_Mode.
+        if ( Transleti_Mode::is_connector() ) {
+            $this->init_connector_components();
+            return;
+        }
+
         // Run schema migrations if the stored version is older than the running plugin.
         // Activation hook only fires on first activation, so plugin upgrades need this
         // to pick up new tables without requiring a manual deactivate/reactivate.
@@ -199,6 +220,177 @@ class Transleti_Core {
 
         // Heavy frontend components: only instantiate on-demand via get_component()
         // They'll be created in register_hooks() only when on a translated language.
+    }
+
+    /**
+     * Connector-mode component set. Deliberately minimal: the external
+     * multilingual plugin does the translating/routing/storage, so we only need
+     * the settings screen (API key + billing), the language helper, and user
+     * roles. The standalone dictionary, output-buffer render, URL converter,
+     * batch crawler, gettext interception, switcher and SEO gate are NEVER
+     * created here — that is the whole point of mode separation.
+     *
+     * Phase 2 will additionally wire Transleti_Engine_Adapter + the ported WPML
+     * adapter classes into this set.
+     */
+    private function init_connector_components(): void {
+        $this->components['languages']  = new Transleti_Languages();
+        $this->components['settings']   = new Transleti_Settings( $this->settings );
+        $this->components['user_roles'] = new Transleti_User_Roles( $this->settings );
+
+        // WPML connector adapter (Phase 2). These classes self-register their own
+        // hooks (cron, save_post, AJAX, meta boxes, dashboard) in their
+        // constructors and route ALL translation through Transleti_Engine_Adapter
+        // (current engine + billing gate). Only loaded when WPML is the detected
+        // multilingual plugin — the standalone engine stays fully inert.
+        if ( Transleti_Mode::detector()->is_wpml() ) {
+            $this->components['wpml_batch']      = new Transleti_WPML_Batch_Translator();
+            $this->components['wpml_justtables'] = new Transleti_JustTables_WPML_Bridge();
+            $this->components['wpml_hide']       = new Transleti_WPML_Hide_Untranslated();
+            if ( is_admin() ) {
+                $this->components['wpml_dashboard'] = new Transleti_WPML_Dashboard_Widget();
+            }
+        }
+    }
+
+    /**
+     * Connector-mode hook set. Registers only the admin settings page, the
+     * plugins-page settings link and user-role capabilities. No frontend output
+     * buffer, gettext, switcher, cron crawler, WPLANG lock or WC compat hooks are
+     * registered — the external multilingual plugin owns the front end.
+     *
+     * Phase 2 will add the WPML adapter's save/string/MO hooks here, all routed
+     * through Transleti_Engine_Adapter (engine + billing gate).
+     */
+    private function register_connector_hooks(): void {
+        $user_roles = $this->get_component( 'user_roles' );
+        if ( $user_roles ) {
+            $user_roles->register_hooks();
+        }
+
+        $settings = $this->get_component( 'settings' );
+
+        // AJAX endpoint for the connector progress panel. Registered here at load
+        // time (not in register_setting, which is hooked on admin_init) because
+        // admin-ajax.php requests do not run admin_init — so the handler would be
+        // missing and the panel would show 0/0.
+        if ( $settings ) {
+            add_action( 'wp_ajax_transleti_connector_coverage', [ $settings, 'ajax_connector_coverage' ] );
+        }
+
+        // WPML omits WooCommerce (and other) translatable CPTs from its per-
+        // language query filter when the CPT is registered AFTER WPML builds that
+        // list (WooCommerce registers `product` on init) — so the shop/product
+        // archives show products in EVERY language. Re-add any post type WPML
+        // itself marks translatable (custom_posts_sync_option = 1) that it left
+        // out, so its language query filter applies to them.
+        add_filter( 'get_translatable_documents_all', [ $this, 'ensure_translatable_cpts' ] );
+
+        // Form plugins have no WPML glue (unlike WooCommerce → WCML), so their
+        // form CPT is never marked translatable and forms stay in one language.
+        // Mark known form CPTs translatable in WPML so the engine translates them.
+        add_action( 'init', [ $this, 'ensure_form_cpts_translatable' ], 20 );
+
+        // Form plugins (SureForms, etc.) embed a form via a FIXED-id shortcode,
+        // so a translated form would never appear on a secondary-language page —
+        // the shortcode always renders the original. Re-render the shortcode with
+        // the current language's translated form id (falls back to the original
+        // when no translation exists, so untranslated forms are unaffected).
+        add_filter( 'do_shortcode_tag', [ $this, 'remap_form_shortcode' ], 10, 3 );
+
+        add_filter( 'plugin_action_links_' . TRANSLETI_PLUGIN_BASENAME, function ( $links ) {
+            $settings_link = '<a href="' . admin_url( 'admin.php?page=transleti-translator' ) . '">' . __( 'Settings', 'transleti-translator' ) . '</a>';
+            array_unshift( $links, $settings_link );
+            return $links;
+        } );
+
+        if ( is_admin() && ! wp_doing_ajax() && $settings ) {
+            add_action( 'admin_menu', [ $settings, 'register_menu_page' ] );
+            add_action( 'admin_init', [ $settings, 'register_setting' ] );
+            add_action( 'admin_enqueue_scripts', [ $settings, 'enqueue_admin_scripts' ] );
+            add_action( 'admin_enqueue_scripts', [ $settings, 'enqueue_menu_icon_css' ] );
+            add_action( 'admin_notices', [ $settings, 'render_api_error_notice' ] );
+        }
+    }
+
+    /**
+     * Filter for WPML's `get_translatable_documents_all`: re-add any post type
+     * that WPML itself marks translatable (custom_posts_sync_option = 1, e.g.
+     * WooCommerce `product`) but left out of the list — otherwise WPML's per-
+     * language query filter skips it and its archive shows every language.
+     *
+     * @param array $types Post-type objects keyed by name.
+     * @return array
+     */
+    public function ensure_translatable_cpts( $types ) {
+        if ( ! is_array( $types ) ) {
+            return $types;
+        }
+        $icl  = get_option( 'icl_sitepress_settings' );
+        $sync = ( is_array( $icl ) && isset( $icl['custom_posts_sync_option'] ) ) ? $icl['custom_posts_sync_option'] : [];
+        if ( ! is_array( $sync ) ) {
+            return $types;
+        }
+        global $wp_post_types;
+        foreach ( $sync as $pt => $mode ) {
+            if ( (int) $mode === 1 && ! isset( $types[ $pt ] ) && isset( $wp_post_types[ $pt ] ) ) {
+                $types[ $pt ] = $wp_post_types[ $pt ];
+            }
+        }
+        return $types;
+    }
+
+    /**
+     * Mark known form CPTs (SureForms, …) as translatable in WPML if the site
+     * owner hasn't set a preference. Form plugins ship no WPML glue, so without
+     * this their forms are never registered as translatable and stay in one
+     * language. Only sets the option when it is UNSET — an explicit 0 is honoured.
+     */
+    public function ensure_form_cpts_translatable() {
+        $form_cpts = apply_filters( 'transleti_form_post_types', [ 'sureforms_form' ] );
+        $icl       = get_option( 'icl_sitepress_settings' );
+        if ( ! is_array( $icl ) ) {
+            return;
+        }
+        if ( ! isset( $icl['custom_posts_sync_option'] ) || ! is_array( $icl['custom_posts_sync_option'] ) ) {
+            $icl['custom_posts_sync_option'] = [];
+        }
+        $changed = false;
+        foreach ( $form_cpts as $cpt ) {
+            if ( post_type_exists( $cpt ) && ! isset( $icl['custom_posts_sync_option'][ $cpt ] ) ) {
+                $icl['custom_posts_sync_option'][ $cpt ] = 1;
+                $changed = true;
+            }
+        }
+        if ( $changed ) {
+            update_option( 'icl_sitepress_settings', $icl );
+        }
+    }
+
+    /**
+     * Filter for `do_shortcode_tag`: when a SureForms `[sureforms id="N"]` renders,
+     * re-render it with the current language's translated form. SureForms calls
+     * shortcode_atts() without the shortcode name, so the shortcode_atts_* filter
+     * never fires — intercepting the tag output is the reliable hook.
+     *
+     * @param string $output Rendered shortcode output.
+     * @param string $tag    Shortcode name.
+     * @param array  $attr   Shortcode attributes.
+     * @return string
+     */
+    public function remap_form_shortcode( $output, $tag = '', $attr = [] ) {
+        if ( 'sureforms' !== $tag || empty( $attr['id'] ) ) {
+            return $output;
+        }
+        $orig = (int) $attr['id'];
+        $tid  = apply_filters( 'wpml_object_id', $orig, 'sureforms_form', true );
+        if ( $tid && (int) $tid !== $orig ) {
+            // The re-rendered shortcode's id is already the current-language form,
+            // so wpml_object_id returns it unchanged and this does not recurse.
+            $show = isset( $attr['show_title'] ) ? ' show_title="' . esc_attr( $attr['show_title'] ) . '"' : '';
+            return do_shortcode( '[sureforms id="' . (int) $tid . '"' . $show . ']' );
+        }
+        return $output;
     }
 
     /**
@@ -255,6 +447,14 @@ class Transleti_Core {
      * Register global hooks.
      */
     private function register_hooks(): void {
+        // CONNECTOR MODE (see init_components): register only the connector hook
+        // set and return, so none of the standalone frontend/cron/gettext hooks
+        // below are ever attached. Inert in production (flag off → standalone).
+        if ( Transleti_Mode::is_connector() ) {
+            $this->register_connector_hooks();
+            return;
+        }
+
         $is_admin = is_admin();
         $is_ajax  = wp_doing_ajax();
         $is_cron  = wp_doing_cron();

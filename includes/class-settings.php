@@ -4,6 +4,18 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
+// The Connector-mode code here invokes WPML's own API hooks (wpml_object_id,
+// wpml_default_language, wpml_active_languages, wpml_element_language_code) by
+// their exact, unprefixed names — they are WPML's public API, not hooks this
+// plugin defines, so the "prefix your hooks" rule does not apply. This file also
+// makes intentional direct queries to WPML / plugin custom tables for which no
+// caching-friendly WordPress API fits. The SQL-injection sniffs stay ON (they are
+// only disabled around the two interpolated-table queries below and re-enabled
+// right after); only the "direct query / no caching" notices are silenced here.
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+
 /**
  * Settings page and option management.
  */
@@ -210,9 +222,566 @@ class Transleti_Settings {
     }
 
     /**
+     * Supported multilingual plugins for Connector Mode and their live status.
+     *   'active'    => installed and running right now (detected by class/const).
+     *   'supported' => Transleti has (or will have) a connector adapter for it.
+     *                  Polylang is listed but has no adapter yet (coming soon).
+     *
+     * @return array<string,array{label:string,active:bool,supported:bool}>
+     */
+    private function get_connector_plugins(): array {
+        return [
+            'wpml' => [
+                'label'     => 'WPML',
+                'active'    => ( defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' ) ),
+                'supported' => true,
+            ],
+            'translatepress' => [
+                'label'     => 'TranslatePress',
+                'active'    => class_exists( 'TRP_Translate_Press' ),
+                'supported' => false, // adapter not shipped/verified yet → shown as "Coming soon"
+            ],
+            'polylang' => [
+                'label'     => 'Polylang',
+                'active'    => ( defined( 'POLYLANG_VERSION' ) || function_exists( 'pll_the_languages' ) ),
+                'supported' => false,
+            ],
+        ];
+    }
+
+    /**
+     * Render the Connector Mode tab. Always visible. Lets the site route
+     * Transleti's translation engine through an existing multilingual plugin
+     * (WPML / TranslatePress). Only installed & supported plugins are
+     * selectable; the rest show their status and are disabled.
+     */
+    private function render_connector_tab(): void {
+        $plugins = $this->get_connector_plugins();
+        $enabled = ( 'off' !== get_option( 'transleti_connector_mode', 'auto' ) );
+        $chosen  = (string) get_option( 'transleti_multilingual_plugin', '' );
+
+        // Post-save notice (read-only flag after our own admin-post redirect).
+        $notice = isset( $_GET['transleti_connector'] ) ? sanitize_key( wp_unslash( $_GET['transleti_connector'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only flag, no state change
+        if ( 'saved' === $notice ) {
+            echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Connector settings saved.', 'transleti-translator' ) . '</p></div>';
+        } elseif ( 'deactivated' === $notice ) {
+            echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'Standalone mode enabled. The external multilingual plugin was deactivated to avoid conflicts — its data is kept, so reactivating it from the Plugins screen switches back to Connector Mode.', 'transleti-translator' ) . '</p></div>';
+        } elseif ( 'reset' === $notice ) {
+            echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'All translations cleared. The plugin will re-translate everything automatically on the next cron run.', 'transleti-translator' ) . '</p></div>';
+        } elseif ( 'needplugin' === $notice ) {
+            echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Connector mode needs a supported multilingual plugin (currently WPML) installed and active. Nothing was enabled.', 'transleti-translator' ) . '</p></div>';
+        }
+        ?>
+        <h3 class="transleti-section-title"><?php esc_html_e( 'Connector Mode', 'transleti-translator' ); ?></h3>
+        <p class="description" style="max-width:640px">
+            <?php esc_html_e( 'Use Transleti only as the translation engine while your existing multilingual plugin (WPML, TranslatePress or Polylang) manages the languages, URLs and stored translations. When Connector Mode is active, Transleti\'s own language switcher, URL routing and translation storage are switched off completely.', 'transleti-translator' ); ?>
+        </p>
+        <p style="margin:.5em 0 1em">
+            <span style="display:inline-block;background:#f0b849;color:#1d2327;font-weight:600;border-radius:3px;padding:2px 8px;font-size:11px;letter-spacing:.3px;text-transform:uppercase"><?php esc_html_e( 'Beta', 'transleti-translator' ); ?></span>
+        </p>
+
+        <?php
+        // Tip shown whenever WPML is active: in Connector Mode our engine writes
+        // translations straight into the translated posts, so WPML's Advanced
+        // Translation Editor (ATE) is redundant and — when editing a translation
+        // by hand — it hides the native title/content fields. Recommending the
+        // WordPress Editor keeps manual edits simple. Shown unconditionally when
+        // WPML is present (WPML's stored "method" value is unreliable across
+        // versions, so we don't gate on it).
+        if ( defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' ) ) :
+            ?>
+            <div class="notice notice-info inline" style="margin:0 0 16px;padding:10px 12px">
+                <p style="margin:.2em 0"><strong><?php esc_html_e( 'Tip: use the WordPress Editor with WPML', 'transleti-translator' ); ?></strong></p>
+                <p style="margin:.2em 0">
+                    <?php esc_html_e( 'In Connector Mode, Transleti writes translations directly into your translated pages. So manual edits stay simple — with the normal title and content fields — set WPML to use the WordPress Editor instead of its Advanced Translation Editor:', 'transleti-translator' ); ?>
+                    <br />
+                    <code>WPML &rarr; <?php esc_html_e( 'Settings', 'transleti-translator' ); ?> &rarr; &ldquo;<?php esc_html_e( 'How to translate posts and pages', 'transleti-translator' ); ?>&rdquo; &rarr; &ldquo;<?php esc_html_e( 'Use the WordPress Editor', 'transleti-translator' ); ?>&rdquo;</code>
+                </p>
+            </div>
+        <?php endif; ?>
+
+        <?php
+        // Confirm message for the JS dialog when opting out (unchecking) while a
+        // multilingual plugin is active — that save auto-deactivates it.
+        $active_ml = ( defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' ) ) ? 'WPML'
+            : ( class_exists( 'TRP_Translate_Press' ) ? 'TranslatePress' : '' );
+        $deact_msg = $active_ml ? sprintf(
+            /* translators: %s: multilingual plugin name. */
+            __( 'Switching to Standalone will deactivate %s to avoid conflicts (reversible — its data is kept). Continue?', 'transleti-translator' ),
+            $active_ml
+        ) : '';
+        ?>
+        <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" id="transleti-connector-form" data-deactivate-msg="<?php echo esc_attr( $deact_msg ); ?>">
+            <input type="hidden" name="action" value="transleti_save_connector" />
+            <?php wp_nonce_field( 'transleti_save_connector' ); ?>
+
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Multilingual plugin', 'transleti-translator' ); ?></th>
+                    <td>
+                        <fieldset>
+                        <?php
+                        foreach ( $plugins as $key => $info ) :
+                            $selectable = $info['active'] && $info['supported'];
+                            ?>
+                            <label style="display:block;margin:0 0 10px;<?php echo $selectable ? '' : 'opacity:.6'; ?>">
+                                <input type="radio" name="connector_plugin" value="<?php echo esc_attr( $key ); ?>" <?php checked( $chosen, $key ); ?> <?php disabled( ! $selectable ); ?> />
+                                <strong><?php echo esc_html( $info['label'] ); ?></strong>
+                                <?php if ( ! $info['supported'] ) : ?>
+                                    <span style="margin-left:8px;color:#996800;background:#fcf3d7;border-radius:3px;padding:1px 7px;font-size:11px"><?php esc_html_e( 'Coming soon', 'transleti-translator' ); ?></span>
+                                <?php elseif ( $info['active'] ) : ?>
+                                    <span style="margin-left:8px;color:#0a6b2c;background:#e5f5ea;border-radius:3px;padding:1px 7px;font-size:11px"><?php esc_html_e( 'Active', 'transleti-translator' ); ?></span>
+                                <?php else : ?>
+                                    <span style="margin-left:8px;color:#646970;background:#f0f0f1;border-radius:3px;padding:1px 7px;font-size:11px"><?php esc_html_e( 'Not installed', 'transleti-translator' ); ?></span>
+                                <?php endif; ?>
+                            </label>
+                        <?php endforeach; ?>
+                        </fieldset>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><?php esc_html_e( 'Enable', 'transleti-translator' ); ?></th>
+                    <td>
+                        <label>
+                            <input type="checkbox" name="connector_enabled" value="1" <?php checked( $enabled ); ?> />
+                            <?php esc_html_e( 'Automatically switch to Connector Mode when WPML is active', 'transleti-translator' ); ?>
+                        </label>
+                        <p class="description"><?php esc_html_e( 'Recommended. While WPML is active, Transleti stops managing languages on its own and only feeds it translations — avoiding conflicts. Unchecking this forces Standalone mode and deactivates WPML to prevent conflicts; its data is kept and reactivating it returns to Connector Mode.', 'transleti-translator' ); ?></p>
+                    </td>
+                </tr>
+            </table>
+
+            <?php submit_button( __( 'Save Changes', 'transleti-translator' ) ); ?>
+        </form>
+
+        <?php
+        // Conflict resolver: Standalone is active but WPML is still running.
+        // Offer an explicit, confirmed deactivation (never silent). WPML-only —
+        // it is the sole plugin Connector Mode engages for, so the "reactivating
+        // returns to Connector Mode" promise below only holds for WPML.
+        $ml_wpml = defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' );
+        if ( $ml_wpml && ! Transleti_Mode::is_connector() ) :
+            $which = 'WPML';
+            ?>
+            <div class="notice notice-warning inline" style="margin-top:24px;padding:12px">
+                <p style="margin:.2em 0">
+                    <?php
+                    printf(
+                        /* translators: %s: multilingual plugin name. */
+                        esc_html__( 'Standalone mode is active, but %s is still running. Running both can cause conflicts (duplicate language switching, URLs and translations).', 'transleti-translator' ),
+                        '<strong>' . esc_html( $which ) . '</strong>' // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- name is escaped
+                    );
+                    ?>
+                </p>
+                <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="tlt-deactivate-form" style="margin:.4em 0 .2em">
+                    <input type="hidden" name="action" value="transleti_deactivate_multilingual" />
+                    <?php wp_nonce_field( 'transleti_deactivate_multilingual' ); ?>
+                    <button type="submit" class="button button-secondary" data-confirm="<?php echo esc_attr( sprintf(
+                        /* translators: 1,2: multilingual plugin name. */
+                        __( 'Deactivate %1$s? Your %2$s data is kept — reactivating it from the Plugins screen returns to Connector Mode.', 'transleti-translator' ),
+                        $which,
+                        $which
+                    ) ); ?>">
+                        <?php
+                        /* translators: %s: multilingual plugin name. */
+                        printf( esc_html__( 'Deactivate %s', 'transleti-translator' ), esc_html( $which ) );
+                        ?>
+                    </button>
+                </form>
+            </div>
+        <?php endif; ?>
+
+        <?php if ( Transleti_Mode::is_connector() ) : ?>
+        <div id="transleti-connector-progress" style="margin-top:24px;padding-top:18px;border-top:1px solid #dcdcde">
+            <h3 style="margin-top:0"><?php esc_html_e( 'Translation progress', 'transleti-translator' ); ?></h3>
+            <p class="description" style="margin-bottom:12px">
+                <?php esc_html_e( 'Your WPML content is translated automatically every minute. This shows how much is done across all languages — no need to trigger anything.', 'transleti-translator' ); ?>
+            </p>
+            <div style="background:#e2e4e7;border-radius:6px;height:16px;overflow:hidden;max-width:520px">
+                <div class="tlt-cp-fill" style="background:#FA6138;height:100%;width:0;transition:width .4s ease"></div>
+            </div>
+            <p style="margin:10px 0 6px">
+                <strong class="tlt-cp-status">&mdash;</strong>
+                &nbsp;&middot;&nbsp; <?php esc_html_e( 'Translated', 'transleti-translator' ); ?>: <strong class="tlt-cp-completed">0</strong> / <span class="tlt-cp-total">0</span>
+                &nbsp;&middot;&nbsp; <?php esc_html_e( 'Remaining', 'transleti-translator' ); ?>: <strong class="tlt-cp-remaining">0</strong>
+            </p>
+            <ul class="tlt-cp-langs" style="margin:6px 0 0;padding:0;list-style:none;color:#50575e;font-size:13px"></ul>
+
+            <div style="margin-top:16px;padding-top:12px;border-top:1px dashed #dcdcde">
+                <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+                    <input type="hidden" name="action" value="transleti_reset_connector" />
+                    <?php wp_nonce_field( 'transleti_reset_connector' ); ?>
+                    <button type="submit" class="button button-link-delete" data-confirm="<?php echo esc_attr__( 'This deletes ALL automatic translations so the plugin re-translates everything from scratch. Meant for testing. Continue?', 'transleti-translator' ); ?>">
+                        <?php esc_html_e( 'Clear all translations (testing)', 'transleti-translator' ); ?>
+                    </button>
+                    <span class="description" style="margin-left:8px"><?php esc_html_e( 'Re-translates from scratch on the next cron run.', 'transleti-translator' ); ?></span>
+                </form>
+            </div>
+        </div>
+        <?php endif; ?>
+        <?php
+    }
+
+    /**
+     * Handle the Connector Mode form (admin-post). Saves the two standalone
+     * options the mode resolver + detector read: transleti_connector_mode and
+     * transleti_multilingual_plugin. Refuses to enable the mode unless a
+     * supported plugin (WPML/TranslatePress) is installed and active.
+     */
+    public function handle_connector_save(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_die( esc_html__( 'Unauthorized', 'transleti-translator' ) );
+        }
+        check_admin_referer( 'transleti_save_connector' );
+
+        $plugins = $this->get_connector_plugins();
+        $enabled = ! empty( $_POST['connector_enabled'] );
+        $plugin  = isset( $_POST['connector_plugin'] ) ? sanitize_key( wp_unslash( $_POST['connector_plugin'] ) ) : '';
+
+        // 'auto' = connector mode engages automatically whenever a supported
+        // multilingual plugin is active (the resolver still requires an active
+        // plugin before switching, so 'auto' is safe even with none present).
+        // 'off' = force Standalone even when WPML/TP is active (opt-out).
+        update_option( 'transleti_connector_mode', $enabled ? 'auto' : 'off' );
+
+        // Persist the preferred plugin to bridge (only matters when more than one
+        // supported multilingual plugin is active at once).
+        if ( isset( $plugins[ $plugin ] ) && ! empty( $plugins[ $plugin ]['supported'] ) ) {
+            update_option( 'transleti_multilingual_plugin', $plugin );
+        }
+
+        $result = 'saved';
+
+        // Opting out of Connector Mode automatically deactivates the external
+        // multilingual plugin, so the site is never left with two translation
+        // systems running at once (the user confirms this via a JS dialog on the
+        // form before it submits). Reversible: the plugin's data is kept, and
+        // reactivating it from the Plugins screen returns to Connector Mode.
+        if ( ! $enabled ) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            $externals = [
+                'sitepress-multilingual-cms/sitepress.php' => ( defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' ) ),
+                'translatepress-multilingual/index.php'    => class_exists( 'TRP_Translate_Press' ),
+            ];
+            foreach ( $externals as $file => $active ) {
+                if ( $active && is_plugin_active( $file ) ) {
+                    deactivate_plugins( $file );
+                    $result = 'deactivated';
+                }
+            }
+        }
+
+        wp_safe_redirect( add_query_arg(
+            [
+                'page'                => $this->page_slug,
+                'tab'                 => 'connector',
+                'transleti_connector' => $result,
+            ],
+            admin_url( 'admin.php' )
+        ) );
+        exit;
+    }
+
+    /**
+     * Handle the confirmed "Deactivate multilingual plugin" action (admin-post).
+     * Explicit, user-initiated (with a JS confirm) — never automatic. Deactivates
+     * WPML / TranslatePress so the site runs cleanly on Transleti Standalone.
+     * Reversible: plugin data is kept; reactivating returns to Connector Mode.
+     */
+    public function handle_deactivate_multilingual(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_die( esc_html__( 'Unauthorized', 'transleti-translator' ) );
+        }
+        check_admin_referer( 'transleti_deactivate_multilingual' );
+
+        require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        $externals = [
+            'sitepress-multilingual-cms/sitepress.php' => ( defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' ) ),
+            'translatepress-multilingual/index.php'    => class_exists( 'TRP_Translate_Press' ),
+        ];
+        $result = 'saved';
+        foreach ( $externals as $file => $active ) {
+            if ( $active && is_plugin_active( $file ) ) {
+                deactivate_plugins( $file );
+                $result = 'deactivated';
+            }
+        }
+
+        wp_safe_redirect( add_query_arg(
+            [
+                'page'                => $this->page_slug,
+                'tab'                 => 'connector',
+                'transleti_connector' => $result,
+            ],
+            admin_url( 'admin.php' )
+        ) );
+        exit;
+    }
+
+    /**
+     * Testing helper: clear all translations so the plugin re-translates from
+     * scratch. Resets each translated post back to its source content (via
+     * $wpdb->update, which bypasses kses so SVGs survive) and removes our
+     * markers, and wipes WPML string translations for the non-default languages.
+     * Explicit + confirmed (JS dialog). Not a management feature — WPML owns
+     * translation management; this is only a dev/test shortcut.
+     */
+    public function handle_reset_connector_translations(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_die( esc_html__( 'Unauthorized', 'transleti-translator' ) );
+        }
+        check_admin_referer( 'transleti_reset_connector' );
+
+        global $wpdb;
+        $default   = apply_filters( 'wpml_default_language', null );
+        $languages = apply_filters( 'wpml_active_languages', null, [ 'skip_missing' => 0 ] );
+
+        if ( $default && is_array( $languages ) ) {
+            $types      = apply_filters( 'transleti_protected_post_types', [ 'page', 'post', 'product' ] );
+            $source_ids = get_posts( [
+                'post_type'        => $types,
+                'post_status'      => 'publish',
+                'numberposts'      => -1,
+                'fields'           => 'ids',
+                'suppress_filters' => true,
+            ] );
+
+            foreach ( $source_ids as $sid ) {
+                if ( apply_filters( 'wpml_element_language_code', null, [ 'element_id' => $sid, 'element_type' => get_post_type( $sid ) ] ) !== $default ) {
+                    continue;
+                }
+                $src = get_post( $sid );
+                if ( ! $src ) {
+                    continue;
+                }
+                foreach ( $languages as $code => $l ) {
+                    if ( $code === $default ) {
+                        continue;
+                    }
+                    $tid = apply_filters( 'wpml_object_id', $sid, get_post_type( $sid ), false, $code );
+                    if ( $tid && (int) $tid !== (int) $sid ) {
+                        // Direct write is deliberate: bypass wp_update_post() so the
+                        // reset restores the raw source content without kses/WPML
+                        // hooks mangling it (same pattern as translate_post). The
+                        // post cache is cleared right after, so no stale read.
+                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                        $wpdb->update(
+                            $wpdb->posts,
+                            [
+                                'post_title'   => $src->post_title,
+                                'post_content' => $src->post_content,
+                                'post_excerpt' => $src->post_excerpt,
+                            ],
+                            [ 'ID' => (int) $tid ]
+                        );
+                        clean_post_cache( (int) $tid );
+                        foreach ( [ '_transleti_translated', '_transleti_seo_checked', '_transleti_title_checked', '_transleti_content_md5', '_transleti_auto_segments' ] as $mk ) {
+                            delete_post_meta( (int) $tid, $mk );
+                        }
+                    }
+                }
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->query( $wpdb->prepare(
+                "DELETE FROM {$wpdb->prefix}icl_string_translations WHERE language <> %s",
+                $default
+            ) );
+
+            delete_transient( 'transleti_connector_coverage' );
+            foreach ( $languages as $code => $l ) {
+                delete_transient( 'transleti_lang_ready_' . sanitize_key( $code ) );
+            }
+        }
+
+        wp_safe_redirect( add_query_arg(
+            [
+                'page'                => $this->page_slug,
+                'tab'                 => 'connector',
+                'transleti_connector' => 'reset',
+            ],
+            admin_url( 'admin.php' )
+        ) );
+        exit;
+    }
+
+    /**
+     * Admin notice recommending WooCommerce Multilingual (WCML) when the site
+     * runs WooCommerce in Connector Mode (with WPML) but WCML is not installed.
+     * Without WCML, WooCommerce products/categories/prices are never registered
+     * as translatable in WPML, so nothing translates.
+     */
+    public function render_wcml_recommendation_notice(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            return;
+        }
+        if ( ! class_exists( 'WooCommerce' ) || ! Transleti_Mode::is_connector() ) {
+            return;
+        }
+        // Only for the WPML connector (WCML is WPML's WooCommerce glue).
+        if ( ! ( defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' ) ) ) {
+            return;
+        }
+        // Already installed → nothing to recommend.
+        if ( defined( 'WCML_VERSION' ) || class_exists( 'woocommerce_wpml' ) ) {
+            return;
+        }
+        ?>
+        <div class="notice notice-warning">
+            <p>
+                <strong>Transleti:</strong>
+                <?php esc_html_e( 'You are using WooCommerce with Transleti in Connector Mode. To translate products, categories, tags and prices correctly, install WPML\'s companion plugin “WooCommerce Multilingual & Multicurrency” (WCML). Without it, WooCommerce content is not registered as translatable and stays in the original language.', 'transleti-translator' ); ?>
+            </p>
+        </div>
+        <?php
+    }
+
+    /**
+     * Admin notice shown only when a supported multilingual plugin (WPML /
+     * TranslatePress) is active but Connector Mode is NOT engaged — i.e. the
+     * user opted out ('off') while WPML is running, so both are managing the
+     * site in parallel. Warns about the conflict and links to the tab.
+     */
+    public function render_connector_conflict_notice(): void {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            return;
+        }
+        // Only WPML has a verified Connector adapter today (TranslatePress /
+        // Polylang are "coming soon"), so only warn about the WPML + Standalone
+        // conflict. Suggesting Connector Mode for TP would be wrong — the mode
+        // resolver keeps TP sites in Standalone, so there is no conflict to fix
+        // by switching, and offering it would send them to a dead end.
+        $wpml = defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' );
+        if ( ! $wpml || Transleti_Mode::is_connector() ) {
+            return; // no WPML, or already in connector mode → nothing to warn about
+        }
+
+        $which = 'WPML';
+        $url   = admin_url( 'admin.php?page=' . $this->page_slug . '&tab=connector' );
+        ?>
+        <div class="notice notice-warning">
+            <p>
+                <strong>Transleti:</strong>
+                <?php
+                printf(
+                    /* translators: %s: multilingual plugin name (WPML or TranslatePress). */
+                    esc_html__( '%s is active while Transleti runs in Standalone mode. Running both can cause conflicts (duplicate language switching, URLs and translations).', 'transleti-translator' ),
+                    esc_html( $which )
+                );
+                ?>
+                <a href="<?php echo esc_url( $url ); ?>"><?php esc_html_e( 'Enable Connector Mode', 'transleti-translator' ); ?></a>
+            </p>
+        </div>
+        <?php
+    }
+
+    /**
+     * AJAX: connector-mode translation coverage — how many translatable posts
+     * are already translated across every WPML target language. Read-only,
+     * cached 60s. Used by the progress panel instead of the transient batch
+     * queue, so the bar reflects real completion (reaches 100% when done).
+     */
+    public function ajax_connector_coverage() {
+        check_ajax_referer( 'transleti_wpml_batch', '_wpnonce' );
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( [ 'message' => 'Unauthorized' ] );
+        }
+        wp_send_json_success( $this->compute_connector_coverage() );
+    }
+
+    /**
+     * Count translated vs translatable posts per WPML target language.
+     * A post counts as translated when its translation exists and carries the
+     * _transleti_translated marker. Cached in a 60s transient.
+     *
+     * @return array{total:int,completed:int,remaining:int,running:bool,per_language:array}
+     */
+    private function compute_connector_coverage(): array {
+        $cached = get_transient( 'transleti_connector_coverage' );
+        if ( is_array( $cached ) ) {
+            return $cached;
+        }
+
+        $result = [
+            'total'        => 0,
+            'completed'    => 0,
+            'remaining'    => 0,
+            'running'      => (bool) get_transient( 'transleti_wpml_running' ),
+            'per_language' => [],
+        ];
+
+        $default   = apply_filters( 'wpml_default_language', null );
+        $languages = apply_filters( 'wpml_active_languages', null, [ 'skip_missing' => 0 ] );
+        if ( ! $default || empty( $languages ) || ! is_array( $languages ) ) {
+            return $result;
+        }
+
+        $types = apply_filters( 'transleti_protected_post_types', [ 'page', 'post', 'product' ] );
+
+        // Source posts = published posts of the protected types in the default language.
+        $source_ids = get_posts( [
+            'post_type'        => $types,
+            'post_status'      => 'publish',
+            'numberposts'      => -1,
+            'fields'           => 'ids',
+            'suppress_filters' => true,
+        ] );
+        $sources = [];
+        foreach ( $source_ids as $sid ) {
+            $lang = apply_filters( 'wpml_element_language_code', null, [ 'element_id' => $sid, 'element_type' => get_post_type( $sid ) ] );
+            if ( $lang === $default ) {
+                $sources[] = $sid;
+            }
+        }
+        foreach ( $languages as $code => $lang ) {
+            if ( $code === $default ) {
+                continue;
+            }
+            $lang_total = 0;
+            $done       = 0;
+            foreach ( $sources as $sid ) {
+                $tid = apply_filters( 'wpml_object_id', $sid, get_post_type( $sid ), false, $code );
+                // Only count posts WPML has actually set up for translation (a
+                // translation entry exists). Posts WPML never duplicated — e.g. the
+                // default "Hello world!" sample post — are out of the connector's
+                // scope (WPML owns translation creation), so counting them would
+                // keep the bar below 100% forever for something we can't act on.
+                if ( ! $tid || (int) $tid === (int) $sid ) {
+                    continue;
+                }
+                $lang_total++;
+                if ( get_post_meta( $tid, '_transleti_translated', true ) ) {
+                    $done++;
+                }
+            }
+            $result['per_language'][] = [
+                'name'      => isset( $lang['native_name'] ) ? $lang['native_name'] : $code,
+                'completed' => $done,
+                'total'     => $lang_total,
+            ];
+            $result['total']     += $lang_total;
+            $result['completed'] += $done;
+        }
+        $result['remaining'] = max( 0, $result['total'] - $result['completed'] );
+
+        set_transient( 'transleti_connector_coverage', $result, MINUTE_IN_SECONDS );
+        return $result;
+    }
+
+    /**
      * Register settings.
      */
     public function register_setting(): void {
+        // Connector Mode form handler (admin-post). Registered here because
+        // register_setting() runs on admin_init in BOTH standalone and
+        // connector modes, so the save endpoint stays reachable even after the
+        // mode is switched on (letting the user turn it back off).
+        add_action( 'admin_post_transleti_save_connector', [ $this, 'handle_connector_save' ] );
+        add_action( 'admin_post_transleti_deactivate_multilingual', [ $this, 'handle_deactivate_multilingual' ] );
+        add_action( 'admin_post_transleti_reset_connector', [ $this, 'handle_reset_connector_translations' ] );
+        add_action( 'admin_notices', [ $this, 'render_connector_conflict_notice' ] );
+        add_action( 'admin_notices', [ $this, 'render_wcml_recommendation_notice' ] );
+
         register_setting( $this->page_slug, $this->option_name, [
             'sanitize_callback' => [ $this, 'sanitize_settings' ],
         ] );
@@ -241,8 +810,10 @@ class Transleti_Settings {
             true
         );
 
-        // Translations tab: load its inline-editing assets + localized config.
-        $current_tab = isset( $_GET['tab'] ) ? sanitize_text_field( wp_unslash( $_GET['tab'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only tab selector, no state change
+        // Resolve the effective tab exactly like render_settings_page() does, so
+        // assets load for the tab that actually renders — including the Connector
+        // tab shown by default (no ?tab=) in Connector Mode.
+        $current_tab = $this->resolve_active_tab();
         if ( $current_tab === 'translations' ) {
             $string_manager = Transleti_Core::get_instance()->get_component( 'string_manager' );
             if ( $string_manager ) {
@@ -280,6 +851,29 @@ class Transleti_Settings {
                 'sent'         => __( 'Sent.', 'transleti-translator' ),
                 'failed'       => __( 'Failed.', 'transleti-translator' ),
                 'networkError' => __( 'Network error.', 'transleti-translator' ),
+            ] );
+        }
+
+        // Connector tab: WPML batch-translation progress panel.
+        if ( $current_tab === 'connector' ) {
+            wp_enqueue_script(
+                'transleti-connector-progress',
+                TRANSLETI_PLUGIN_URL . 'assets/js/connector-progress.js',
+                [],
+                TRANSLETI_VERSION,
+                true
+            );
+            wp_localize_script( 'transleti-connector-progress', 'transletiConnectorProgress', [
+                'ajaxUrl' => admin_url( 'admin-ajax.php' ),
+                'nonce'   => wp_create_nonce( 'transleti_wpml_batch' ),
+                'i18n'    => [
+                    'idle'     => __( 'Idle', 'transleti-translator' ),
+                    'running'  => __( 'Translating…', 'transleti-translator' ),
+                    'starting' => __( 'Starting…', 'transleti-translator' ),
+                    'stopped'  => __( 'Stopped.', 'transleti-translator' ),
+                    'done'     => __( 'Up to date.', 'transleti-translator' ),
+                    'error'    => __( 'Error', 'transleti-translator' ),
+                ],
             ] );
         }
 
@@ -436,14 +1030,43 @@ class Transleti_Settings {
     /**
      * Render the settings page.
      */
+    /**
+     * Resolve which settings tab is effectively active for this request.
+     *
+     * Shared by render_settings_page() and enqueue_admin_scripts() so the tab
+     * that renders and the tab whose assets are enqueued never diverge. In
+     * particular, when the page is opened with no ?tab= (clicking the menu), the
+     * default 'general' tab is hidden in Connector Mode and falls back to
+     * 'connector' — so the connector progress script must load then too, not
+     * only after the user clicks the Connector tab.
+     *
+     * @return string
+     */
+    private function resolve_active_tab(): string {
+        $active_tab = isset( $_GET['tab'] ) ? sanitize_text_field( wp_unslash( $_GET['tab'] ) ) : 'general'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only tab selector, no state change
+
+        // In Connector Mode the external multilingual plugin (WPML/TP) owns
+        // languages, URLs, the switcher and its own translation editor, so the
+        // standalone-only tabs are hidden. A hidden (or default) tab falls back
+        // to the Connector tab (its standalone components aren't even loaded).
+        $connector_hidden = [ 'general', 'languages', 'switcher', 'process', 'translations', 'images' ];
+        if ( Transleti_Mode::is_connector() && in_array( $active_tab, $connector_hidden, true ) ) {
+            $active_tab = 'connector';
+        }
+
+        return $active_tab;
+    }
+
     public function render_settings_page(): void {
         if ( ! current_user_can( 'manage_options' ) ) {
             return;
         }
 
-        $active_tab = isset( $_GET['tab'] ) ? sanitize_text_field( wp_unslash( $_GET['tab'] ) ) : 'general'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only tab selector, no state change
+        $active_tab    = $this->resolve_active_tab();
         $languages_obj = Transleti_Core::get_instance()->get_component( 'languages' );
         $settings = $this->settings;
+
+        $is_connector = Transleti_Mode::is_connector();
         ?>
         <div class="wrap transleti-settings-wrap">
 
@@ -463,6 +1086,7 @@ class Transleti_Settings {
             <hr class="wp-header-end" />
 
             <nav class="nav-tab-wrapper transleti-tabs">
+                <?php if ( ! $is_connector ) : ?>
                 <a href="?page=<?php echo esc_attr( $this->page_slug ); ?>&tab=general"
                    class="nav-tab <?php echo $active_tab === 'general' ? 'nav-tab-active' : ''; ?>">
                     <span class="dashicons dashicons-admin-settings"></span>
@@ -473,11 +1097,18 @@ class Transleti_Settings {
                     <span class="dashicons dashicons-translation"></span>
                     <?php esc_html_e( 'Languages', 'transleti-translator' ); ?>
                 </a>
+                <?php endif; ?>
                 <a href="?page=<?php echo esc_attr( $this->page_slug ); ?>&tab=translation"
                    class="nav-tab <?php echo $active_tab === 'translation' ? 'nav-tab-active' : ''; ?>">
                     <span class="dashicons dashicons-cloud"></span>
                     <?php esc_html_e( 'Machine Translation', 'transleti-translator' ); ?>
                 </a>
+                <a href="?page=<?php echo esc_attr( $this->page_slug ); ?>&tab=connector"
+                   class="nav-tab <?php echo $active_tab === 'connector' ? 'nav-tab-active' : ''; ?>">
+                    <span class="dashicons dashicons-networking"></span>
+                    <?php esc_html_e( 'Connector Mode', 'transleti-translator' ); ?>
+                </a>
+                <?php if ( ! $is_connector ) : ?>
                 <a href="?page=<?php echo esc_attr( $this->page_slug ); ?>&tab=switcher"
                    class="nav-tab <?php echo $active_tab === 'switcher' ? 'nav-tab-active' : ''; ?>">
                     <span class="dashicons dashicons-menu-alt3"></span>
@@ -498,13 +1129,14 @@ class Transleti_Settings {
                     <span class="dashicons dashicons-format-image"></span>
                     <?php esc_html_e( 'Images', 'transleti-translator' ); ?>
                 </a>
+                <?php endif; ?>
                 <a href="?page=<?php echo esc_attr( $this->page_slug ); ?>&tab=support"
                    class="nav-tab <?php echo $active_tab === 'support' ? 'nav-tab-active' : ''; ?>">
                     <span class="dashicons dashicons-sos"></span>
                     <?php esc_html_e( 'Support', 'transleti-translator' ); ?>
                 </a>
                 <?php
-                if ( Transleti_User_Roles::current_user_can_translate() ) :
+                if ( ! $is_connector && Transleti_User_Roles::current_user_can_translate() ) :
                     $editor     = Transleti_Core::get_instance()->get_component( 'translation_editor' );
                     $editor_url = $editor ? $editor->build_editor_url() : add_query_arg( 'transleti-edit', 'true', home_url( '/' ) );
                 ?>
@@ -536,6 +1168,10 @@ class Transleti_Settings {
             <?php elseif ( $active_tab === 'support' ) : ?>
                 <div class="transleti-form-card">
                     <?php $this->render_support_tab(); ?>
+                </div>
+            <?php elseif ( $active_tab === 'connector' ) : ?>
+                <div class="transleti-form-card">
+                    <?php $this->render_connector_tab(); ?>
                 </div>
             <?php else : ?>
                 <form method="post" action="options.php" id="transleti-settings-form">
@@ -653,7 +1289,7 @@ class Transleti_Settings {
         global $wpdb;
 
         $threshold = time() - HOUR_IN_SECONDS;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $rows = $wpdb->get_results( $wpdb->prepare(
             "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta}
              WHERE meta_key LIKE %s
@@ -812,7 +1448,7 @@ class Transleti_Settings {
             }
             // $sk is validated by the regex above, so $table is a safe identifier.
             $table = $wpdb->prefix . 'transleti_dictionary_' . $sk;
-            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $rows = $wpdb->get_results( $wpdb->prepare(
                 "SELECT id, original FROM `{$table}`
                  WHERE status = 0
@@ -822,7 +1458,8 @@ class Transleti_Settings {
                  LIMIT %d",
                 25
             ) );
-            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // DirectQuery/NoCaching stay disabled file-wide (top of file); re-enable only the injection sniffs.
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
             if ( empty( $rows ) ) {
                 continue;
             }
@@ -832,13 +1469,14 @@ class Transleti_Settings {
             // (the parent block carries the only rendered text), so the editor's
             // deep-link can never bind to them. Capped at 5000 rows: dictionaries
             // beyond that size are already saturated with parent translations.
-            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $translated_originals = $wpdb->get_col(
                 "SELECT original FROM `{$table}`
                  WHERE translated IS NOT NULL AND translated <> ''
                  LIMIT 5000"
             );
-            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // DirectQuery/NoCaching stay disabled file-wide (top of file); re-enable only the injection sniffs.
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $home_editor_url = $home_url;
             if ( $url_converter ) {
                 $translated_home = $url_converter->get_url_for_language( $locale, $home_url );
@@ -1010,7 +1648,7 @@ class Transleti_Settings {
         global $wpdb;
         $like     = '%' . $wpdb->esc_like( $needle_for_match ) . '%';
         // Result is cached for 6 hours via the surrounding transient (see set_transient below).
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $post_id  = (int) $wpdb->get_var( $wpdb->prepare(
             "SELECT ID FROM {$wpdb->posts}
               WHERE post_status = 'publish'
@@ -1022,7 +1660,7 @@ class Transleti_Settings {
         ) );
         if ( ! $post_id ) {
             // Fall back to postmeta (Elementor data, custom fields). Same transient cache.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $post_id = (int) $wpdb->get_var( $wpdb->prepare(
                 "SELECT pm.post_id
                    FROM {$wpdb->postmeta} pm
@@ -1177,7 +1815,7 @@ class Transleti_Settings {
         global $wpdb;
 
         $threshold = time() - HOUR_IN_SECONDS;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $rows = $wpdb->get_results( $wpdb->prepare(
             "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta}
              WHERE meta_key LIKE %s
