@@ -1,0 +1,1453 @@
+<?php
+/**
+ * TranslatePress Batch Translator
+ *
+ * Handles batch translation of TranslatePress content via WP-Cron.
+ * Translates gettext strings, slugs, and dictionary strings automatically
+ * every minute, triggered by the external cron-ping service.
+ *
+ * @package Transleti_Connector
+ */
+
+if (!defined('ABSPATH')) {
+    die;
+}
+
+class Transleti_TRP_Batch_Translator {
+// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL, WordPress.DB.PreparedSQLPlaceholders, PluginCheck.Security.DirectDB
+
+
+    /** WP-Cron hook name */
+    const CRON_HOOK = 'transleti_trp_batch_translate';
+
+    /** Strings per cron run (Redis queue handles concurrency) */
+    const BATCH_SIZE = 300;
+
+    /** Slugs per cron run */
+    const SLUG_BATCH_SIZE = 40;
+
+    /** Minimum dictionary strings reserved per run */
+    const DICT_MIN_PER_RUN = 10;
+
+    /** Pages to crawl per cron run (string discovery) */
+    const CRAWL_BATCH_SIZE = 50;
+
+    /** Max seconds for crawl phase */
+    const CRAWL_TIME_BUDGET = 60;
+
+    /** Recrawl interval in seconds (7 days) */
+    const CRAWL_INTERVAL = 604800;
+
+    /** Max characters before chunking long text */
+    const CHUNK_MAX_CHARS = 4000;
+
+    /** Max seconds for entire cron run (translation phases) */
+    const CRON_TIME_LIMIT = 120;
+
+    /** @var Transleti_Engine_Adapter|null Direct API for retries */
+    private $api = null;
+
+    public function __construct() {
+        add_action(self::CRON_HOOK, array($this, 'auto_translate'));
+        add_action('init', array($this, 'ensure_cron_scheduled'));
+        add_action('init', array($this, 'check_overdue_batch'));
+        add_action('wp_loaded', array($this, 'ensure_cron_scheduled'));
+        add_filter('cron_schedules', array($this, 'add_cron_interval'));
+
+        // The crawlable-URL list is cached for an hour. Without invalidating it,
+        // a page published (or a term created) after the cache was built stays
+        // invisible to the crawler for up to an hour — it is never rendered in the
+        // target languages, so its strings are never recorded, it never gets
+        // translated and the 503 gate holds it indefinitely, while the progress
+        // bar reads 100% because every page IT knows about is done.
+        add_action('save_post', array($this, 'invalidate_crawl_urls'), 20);
+        add_action('deleted_post', array($this, 'invalidate_crawl_urls'), 20);
+        add_action('created_term', array($this, 'invalidate_crawl_urls'), 20);
+        add_action('delete_term', array($this, 'invalidate_crawl_urls'), 20);
+    }
+
+    /**
+     * Ensure cron is scheduled.
+     */
+    public function ensure_cron_scheduled() {
+        if (!wp_next_scheduled(self::CRON_HOOK)) {
+            wp_schedule_event(time(), 'every_minute', self::CRON_HOOK);
+        }
+    }
+
+    /**
+     * Check if the batch is overdue and spawn cron if needed.
+     * This ensures translations continue even without external cron or site traffic.
+     */
+    public function check_overdue_batch() {
+        if (defined('DOING_CRON') && DOING_CRON) {
+            return;
+        }
+        $last_run = get_option('transleti_last_run', array());
+        $last_time = isset($last_run['time']) ? strtotime($last_run['time']) : 0;
+        if ($last_time > 0 && (time() - $last_time) > 300) {
+            $this->spawn_next_run();
+        }
+    }
+
+    /**
+     * Spawn a non-blocking request to wp-cron.php to trigger the next batch run.
+     */
+    private function spawn_next_run() {
+        $cron_url = site_url('/wp-cron.php?doing_wp_cron=' . time());
+        wp_remote_post($cron_url, array(
+            'timeout'   => 0.01,
+            'blocking'  => false,
+            'sslverify' => false,
+        ));
+    }
+
+    /**
+     * Register the 'every_minute' cron interval if not already available.
+     */
+    public function add_cron_interval($schedules) {
+        if (!isset($schedules['every_minute'])) {
+            $schedules['every_minute'] = array(
+                'interval' => 60,
+                'display'  => __('Every minute', 'transleti-translator'),
+            );
+        }
+        return $schedules;
+    }
+
+    /**
+     * Main entry point (called by WP-Cron or shutdown hook).
+     */
+    public function auto_translate() {
+        // Prevent overlapping runs — lock stores timestamp for stale detection
+        $lock = get_transient('transleti_trp_batch_lock');
+        if ($lock) {
+            // Detect stale lock: if older than 10 minutes, the previous process died
+            if (is_numeric($lock) && $lock > 1 && (time() - (int) $lock) > 600) {
+                transleti_log('[Transleti-TRP-Batch] Stale lock detected (' . (time() - (int) $lock) . 's old), clearing');
+                delete_transient('transleti_trp_batch_lock');
+            } else {
+                return;
+            }
+        }
+
+        $lock_time = time();
+        set_transient('transleti_trp_batch_lock', $lock_time, 900);
+
+        // Safety net: register shutdown function to clean lock on fatal errors
+        register_shutdown_function(function () use ($lock_time) {
+            $current = get_transient('transleti_trp_batch_lock');
+            if ($current == $lock_time) {
+                delete_transient('transleti_trp_batch_lock');
+            }
+        });
+
+        try {
+            $this->run_batch();
+        } catch (Exception $e) {
+            transleti_log('[Transleti-TRP-Batch] Error: ' . $e->getMessage());
+        }
+
+        delete_transient('transleti_trp_batch_lock');
+
+        // Defensive re-schedule: guarantee next run even if WP cron array
+        // was corrupted by a race condition or DB lock during this run.
+        $this->ensure_cron_scheduled();
+
+        // Self-sustaining chain: spawn the next cron run immediately
+        $this->spawn_next_run();
+    }
+
+    /**
+     * Run the batch translation process.
+     */
+    private function run_batch() {
+        if (!class_exists('TRP_Translate_Press')) {
+            return;
+        }
+        // Validate API key before batch run
+        if (!class_exists('Transleti_Engine_Adapter')) {
+            require_once __DIR__ . '/class-engine-adapter.php';
+        }
+        $this->api = Transleti_Engine_Adapter::from_settings('translatepress');
+        $api_status = $this->api->check_api_status();
+        if (!$api_status['valid']) {
+            transleti_log('[Transleti-TRP-Batch] Blocked - API: ' . $api_status['message']);
+            update_option('transleti_api_last_error', $api_status, false);
+            return;
+        }
+        delete_option('transleti_api_last_error');
+
+        $trp = TRP_Translate_Press::get_trp_instance();
+
+        // Force machine translation initialization (TRP initializes it on
+        // plugins_loaded priority 2, which may not fire in wp-cron.php context)
+        $machine_translator = $trp->get_component('machine_translator');
+        if (empty($machine_translator)) {
+            if (method_exists($trp, 'init_machine_translation')) {
+                $trp->init_machine_translation();
+            }
+            $machine_translator = $trp->get_component('machine_translator');
+        }
+        if (empty($machine_translator)) {
+            return;
+        }
+
+        // Ensure we have our LibreTranslate translator, not the TRP base class.
+        // In wp-cron context, TRP may return the base TRP_Machine_Translator
+        // which lacks get_engine_specific_language_codes() and translate_array().
+        if (!($machine_translator instanceof Transleti_LibreTranslate_Translator)) {
+            if (!class_exists('Transleti_LibreTranslate_Translator')) {
+                require_once __DIR__ . '/class-libretranslate-translator.php';
+            }
+            // TRP_Machine_Translator constructor needs both machine translation
+            // settings AND general TRP settings (translation-languages, etc.)
+            $mt_settings = get_option('trp_machine_translation_settings', array());
+            $trp_settings = get_option('trp_settings', array());
+            $merged_settings = array_merge($trp_settings, $mt_settings);
+            $machine_translator = new Transleti_LibreTranslate_Translator($merged_settings);
+        }
+
+        global $wpdb;
+
+        $lt_opts = get_option('transleti_settings', array());
+        $batch = isset($lt_opts['batch_size']) ? max(1, intval($lt_opts['batch_size'])) : self::BATCH_SIZE;
+        $dict_min = isset($lt_opts['dict_min_per_run']) ? max(0, intval($lt_opts['dict_min_per_run'])) : self::DICT_MIN_PER_RUN;
+
+        $settings = get_option('trp_settings', array());
+        $default = isset($settings['default-language']) ? $settings['default-language'] : 'en_US';
+        $langs = isset($settings['translation-languages']) ? $settings['translation-languages'] : array();
+
+        if (empty($langs)) {
+            return;
+        }
+
+        $processed = 0;
+        $start_time = microtime(true);
+        $run_stats = array('time' => current_time('mysql'), 'processed' => array(), 'total' => 0);
+
+        // Phase 0: Crawl pages FIRST to discover strings (TRP needs this before translating)
+        $this->crawl_pages($default, $langs, $settings);
+
+        // Phase 0.1: Clean duplicates in dictionary tables
+        $this->clean_duplicates($wpdb, $default, $langs);
+
+        // Phase 0.2: Promote untranslated dictionary strings (status=1 with empty translation)
+        $this->promote_untranslated($wpdb, $default, $langs);
+
+        // Reserve capacity: slugs are small, process first to avoid starvation.
+        // Then gettext gets the bulk, and dict gets its guaranteed minimum.
+        $slug_batch = isset($lt_opts['slug_batch']) ? max(1, intval($lt_opts['slug_batch'])) : self::SLUG_BATCH_SIZE;
+
+        // Phase 1: Slugs (quick, small batches — process first)
+        //
+        // ONLY when TranslatePress can actually serve translated slugs. Slug
+        // translation lives in its SEO Pack add-on, which owns the
+        // `trp_slug_translation` table and the routing that maps an incoming
+        // /es-es/contacto/ back to the "contact" page. Without the add-on that
+        // table does not exist: translating slugs anyway makes the menu link to
+        // /es-es/contacto/ while routing still expects /contact/, so every
+        // translated menu link 404s. Skipping keeps the original slug, which
+        // resolves correctly in every language.
+        if (!$this->trp_slug_translation_available()) {
+            $slug_batch = 0;
+        }
+
+        if ($slug_batch > 0 && (microtime(true) - $start_time) < self::CRON_TIME_LIMIT) {
+            $remaining = min($slug_batch, max(0, $batch - $processed - $dict_min));
+            if ($remaining > 0) {
+                $count = $this->translate_slugs($wpdb, $machine_translator, $default, $langs, $remaining, $run_stats, $start_time);
+                $processed += $count;
+            }
+        }
+
+        // Phase 2: Gettext strings (bulk — uses most of the batch)
+        if ((microtime(true) - $start_time) < self::CRON_TIME_LIMIT) {
+            $remaining = max(0, $batch - $processed - $dict_min);
+            if ($remaining > 0) {
+                $count = $this->translate_gettext($wpdb, $machine_translator, $default, $langs, $remaining, $run_stats, $start_time);
+                $processed += $count;
+            }
+        }
+
+        // Phase 3: Dictionary strings (guaranteed dict_min slots)
+        if ((microtime(true) - $start_time) < self::CRON_TIME_LIMIT) {
+            $remaining = max(0, $batch - $processed);
+            if ($remaining > 0) {
+                $count = $this->translate_dictionary($wpdb, $machine_translator, $default, $langs, $remaining, $lt_opts, $run_stats, $start_time);
+                $processed += $count;
+            }
+        }
+
+        // Save telemetry
+        $run_stats['total'] = $processed;
+        $run_stats['batch_size'] = $batch;
+        update_option('transleti_last_run', $run_stats);
+
+        if ($processed > 0) {
+            transleti_log(sprintf('[Transleti-TRP-Batch] Translated %d strings: %s', $processed, wp_json_encode($run_stats['processed'])));
+        }
+    }
+
+    /**
+     * Clean duplicate dictionary entries.
+     */
+    private function clean_duplicates($wpdb, $default, $langs) {
+        foreach ($langs as $lang) {
+            if ($lang === $default) continue;
+            $dict_table = $wpdb->prefix . 'trp_dictionary_' . strtolower($default) . '_' . strtolower($lang);
+            if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $dict_table))) continue;
+
+            $duplicates = $wpdb->get_results(
+                "SELECT original_id, COUNT(*) as cnt FROM {$dict_table} GROUP BY original_id HAVING cnt > 1",
+                ARRAY_A
+            );
+            if (empty($duplicates)) continue;
+
+            foreach ($duplicates as $dup) {
+                $entries = $wpdb->get_results($wpdb->prepare(
+                    "SELECT id FROM {$dict_table} WHERE original_id = %d ORDER BY status DESC, id ASC",
+                    $dup['original_id']
+                ), ARRAY_A);
+                if (count($entries) <= 1) continue;
+
+                $ids_to_delete = array();
+                for ($i = 1; $i < count($entries); $i++) {
+                    $ids_to_delete[] = $entries[$i]['id'];
+                }
+                if (!empty($ids_to_delete)) {
+                    $placeholders = implode(',', array_fill(0, count($ids_to_delete), '%d'));
+                    // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- $placeholders contains %d markers built with array_fill
+                    $wpdb->query($wpdb->prepare(
+                        "DELETE FROM {$dict_table} WHERE id IN ($placeholders)",
+                        $ids_to_delete
+                    ));
+                }
+            }
+        }
+    }
+
+    /**
+     * Promote dictionary strings that were detected but never translated.
+     */
+    private function promote_untranslated($wpdb, $default, $langs) {
+        $os_table = $wpdb->prefix . 'trp_original_strings';
+        foreach ($langs as $lang) {
+            if ($lang === $default) continue;
+            $ptable = $wpdb->prefix . 'trp_dictionary_' . strtolower($default) . '_' . strtolower($lang);
+            if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $ptable))) continue;
+
+            // Promote stuck status=1 entries with empty translations back to status=0
+            $wpdb->query($wpdb->prepare(
+                "UPDATE {$ptable} d LEFT JOIN {$os_table} o ON d.original_id = o.id
+                 SET d.status = 0
+                 WHERE d.status = 1
+                   AND (d.translated IS NULL OR d.translated = %s OR d.translated = d.original OR d.translated = o.original)
+                   AND COALESCE(NULLIF(d.original, %s), o.original, %s) NOT LIKE %s
+                   AND COALESCE(NULLIF(d.original, %s), o.original, %s) NOT LIKE %s
+                   AND CHAR_LENGTH(COALESCE(NULLIF(d.original, %s), o.original, %s)) > 3",
+                '', '', '', 'http%', '', '', '[%]', '', ''
+            ));
+
+            // Auto-resolve numeric-only entries (numbers are the same in all languages)
+            $wpdb->query($wpdb->prepare(
+                "UPDATE {$ptable} d LEFT JOIN {$os_table} o ON d.original_id = o.id
+                 SET d.translated = COALESCE(NULLIF(d.original, %s), o.original),
+                     d.status = 2
+                 WHERE d.status IN (0, 1)
+                   AND (d.translated IS NULL OR d.translated = %s)
+                   AND COALESCE(NULLIF(d.original, %s), o.original, %s) REGEXP %s",
+                '', '', '', '', '^[0-9]+$'
+            ));
+
+            // Promote status=1 entries that already have valid translations to status=2
+            $wpdb->query($wpdb->prepare(
+                "UPDATE {$ptable}
+                 SET status = 2
+                 WHERE status = 1
+                   AND translated IS NOT NULL
+                   AND translated != %s
+                   AND translated != original",
+                ''
+            ));
+
+            // Remove bogus entries: empty original with no real original_id source
+            $wpdb->query($wpdb->prepare(
+                "DELETE d FROM {$ptable} d
+                 LEFT JOIN {$os_table} o ON d.original_id = o.id
+                 WHERE (d.original IS NULL OR d.original = %s)
+                   AND (o.original IS NULL OR o.original = %s)",
+                '', ''
+            ));
+
+            // Gettext: promote status=1 with empty translations to status=2 (translated=original)
+            // These are icon names, brand names, templates with % placeholders that LT can't translate.
+            // Leaving them at status=1 empty causes TRP to retry on every page load → slow.
+            $gt = $wpdb->prefix . 'trp_gettext_' . strtolower($lang);
+            if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $gt))) {
+                $wpdb->query($wpdb->prepare(
+                    "UPDATE {$gt} SET translated = original, status = 2
+                     WHERE status = 1 AND (translated IS NULL OR translated = %s)",
+                    ''
+                ));
+            }
+        }
+    }
+
+    /**
+     * Translate gettext strings with interleaved round-robin.
+     *
+     * Processes one mini-batch (LT_BATCH_SIZE = 10) per language in rotation
+     * so all languages advance equally, regardless of the time limit.
+     */
+    private function translate_gettext($wpdb, $machine_translator, $default, $langs, $remaining, &$run_stats, $start_time = 0) {
+        // Discover which languages have pending gettext entries
+        $lang_list = array();
+        foreach ($langs as $lang) {
+            if ($lang === $default) continue;
+            $table = $wpdb->prefix . 'trp_gettext_' . strtolower($lang);
+            if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table))) continue;
+            $cnt = (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM {$table} WHERE (translated IS NULL OR translated = %s)", ''
+            ));
+            if ($cnt > 0) {
+                $lang_list[] = $lang;
+            }
+        }
+        if (empty($lang_list)) return 0;
+
+        $n = count($lang_list);
+        $start_idx = (int) get_option('transleti_rr_index', 0) % $n;
+        $source_code = substr($default, 0, 2);
+        $processed = 0;
+        $chunk = 10; // LT max batch size — one API call per language per round
+
+        // Interleaved loop: rotate through languages, one chunk each
+        $idx = $start_idx;
+        $empty_streak = 0; // consecutive languages with nothing left
+        while ($processed < $remaining && $empty_streak < $n) {
+            if ($start_time > 0 && (microtime(true) - $start_time) >= self::CRON_TIME_LIMIT) break;
+
+            $lang = $lang_list[$idx];
+            $table = $wpdb->prefix . 'trp_gettext_' . strtolower($lang);
+
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT id, original FROM {$table} WHERE (translated IS NULL OR translated = %s) ORDER BY id LIMIT %d",
+                '', $chunk
+            ), ARRAY_A);
+
+            if (empty($rows)) {
+                $empty_streak++;
+                $idx = ($idx + 1) % $n;
+                continue;
+            }
+            $empty_streak = 0;
+
+            $originals = wp_list_pluck($rows, 'original');
+            $codes = method_exists($machine_translator, 'get_engine_specific_language_codes') ? $machine_translator->get_engine_specific_language_codes(array($lang)) : array();
+            $target_code = !empty($codes) ? $codes[0] : substr($lang, 0, 2);
+
+            // Separate untranslatable strings (placeholders, numbers) — copy as-is
+            $skip_indices = array();
+            foreach ($originals as $i => $text) {
+                if ($this->is_untranslatable_string($text)) {
+                    $skip_indices[$i] = $text;
+                }
+            }
+
+            // Build arrays for LT (only translatable strings)
+            $to_translate = array();
+            $to_translate_map = array();
+            foreach ($originals as $i => $text) {
+                if (isset($skip_indices[$i])) continue;
+                $to_translate_map[count($to_translate)] = $i;
+                $to_translate[] = $text;
+            }
+
+            // Protect HTML entities, shortcodes, and DNT words
+            $sc_maps = array();
+            $dnt_maps = array();
+            foreach ($to_translate as $j => $text) {
+                list($to_translate[$j], $sc_maps[$j]) = $this->protect_special_content($text);
+                list($to_translate[$j], $dnt_maps[$j]) = $this->protect_dnt_words($text);
+            }
+
+            $lt_translations = array();
+            if (!empty($to_translate)) {
+                $lt_translations = $machine_translator->translate_array($to_translate, $target_code, $source_code);
+                $lt_translations = $this->post_process_translations($to_translate, $lt_translations, $source_code, $target_code);
+
+                if (is_array($lt_translations)) {
+                    foreach ($lt_translations as $j => $text) {
+                        if ($text === null) continue;
+                        if (!empty($dnt_maps[$j])) {
+                            $lt_translations[$j] = $this->restore_dnt_words($lt_translations[$j], $dnt_maps[$j]);
+                        }
+                        if (!empty($sc_maps[$j])) {
+                            $lt_translations[$j] = $this->restore_special_content($lt_translations[$j], $sc_maps[$j]);
+                        }
+                    }
+                }
+            }
+
+            // Merge: skipped strings (copy original) + LT translations
+            $translations = array();
+            foreach ($skip_indices as $i => $text) {
+                $translations[$i] = $text;
+            }
+            if (is_array($lt_translations)) {
+                foreach ($lt_translations as $j => $text) {
+                    $translations[$to_translate_map[$j]] = $text;
+                }
+            }
+
+            $lang_count = 0;
+            foreach ($rows as $i => $r) {
+                if (!isset($translations[$i]) || empty($translations[$i])) continue;
+                $wpdb->update($table, array('translated' => $translations[$i], 'status' => 2), array('id' => $r['id']));
+                $processed++;
+                $lang_count++;
+            }
+            if (!isset($run_stats['processed'][$lang])) $run_stats['processed'][$lang] = 0;
+            $run_stats['processed'][$lang] += $lang_count;
+
+            $idx = ($idx + 1) % $n;
+        }
+
+        // Advance RR index so next cron run starts with a different language
+        update_option('transleti_rr_index', ($start_idx + 1) % $n);
+
+        return $processed;
+    }
+
+    /**
+     * Ensure published post/page slugs exist in trp_slug_originals.
+     *
+     * TranslatePress only discovers slugs during page visits (via the SEO Pack
+     * addon hooks). This method pre-populates the table from the database so
+     * the batch translator can translate slugs without requiring page visits.
+     */
+    /**
+     * Can TranslatePress actually SERVE translated slugs?
+     *
+     * Slug translation belongs to TranslatePress's SEO Pack add-on: it owns the
+     * `trp_slug_translation` table and the routing that resolves an incoming
+     * translated slug back to the original post. Translating slugs without it
+     * produces menu links that 404. Cached per request; re-checked on each run,
+     * so enabling the add-on turns slug translation back on automatically.
+     *
+     * @return bool
+     */
+    private function trp_slug_translation_available() {
+        static $available = null;
+        if (null !== $available) {
+            return $available;
+        }
+
+        global $wpdb;
+        $table     = $wpdb->prefix . 'trp_slug_translation';
+        $available = ( $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table );
+
+        if (!$available) {
+            transleti_log('[Transleti-TRP] Slug translation skipped: TranslatePress SEO Pack (slug translation) is not active.');
+        }
+
+        return $available;
+    }
+
+    private function ensure_slug_originals($wpdb) {
+        $slug_table = $wpdb->prefix . 'trp_slug_originals';
+        if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $slug_table))) {
+            return;
+        }
+
+        // Get published post/page slugs not yet in trp_slug_originals
+        $post_types = get_post_types(array('public' => true), 'names');
+        if (empty($post_types)) return;
+
+        $placeholders = implode(',', array_fill(0, count($post_types), '%s'));
+        $args = array_merge(array_values($post_types), array('publish'));
+
+        // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+        $slugs = $wpdb->get_results($wpdb->prepare(
+            "SELECT p.post_name FROM {$wpdb->posts} p
+             LEFT JOIN {$slug_table} s ON s.original = p.post_name
+             WHERE p.post_type IN ($placeholders)
+               AND p.post_status = %s
+               AND p.post_name != ''
+               AND s.id IS NULL
+             LIMIT 200",
+            $args
+        ), ARRAY_A);
+
+        foreach ($slugs as $row) {
+            $wpdb->insert($slug_table, array(
+                'original' => $row['post_name'],
+                'type'     => 'post',
+            ));
+        }
+
+        // Also add public taxonomy term slugs
+        $taxonomies = get_taxonomies(array('public' => true), 'names');
+        foreach ($taxonomies as $tax) {
+            $terms = get_terms(array(
+                'taxonomy'   => $tax,
+                'hide_empty' => false,
+                'fields'     => 'slugs',
+                'number'     => 200,
+            ));
+            if (is_wp_error($terms) || empty($terms)) continue;
+
+            foreach ($terms as $slug) {
+                if (empty($slug)) continue;
+                $exists = $wpdb->get_var($wpdb->prepare(
+                    "SELECT id FROM {$slug_table} WHERE original = %s LIMIT 1",
+                    $slug
+                ));
+                if (!$exists) {
+                    $wpdb->insert($slug_table, array(
+                        'original' => $slug,
+                        'type'     => 'term',
+                    ));
+                }
+            }
+        }
+    }
+
+    /**
+     * Translate slugs with proportional allocation.
+     */
+    private function translate_slugs($wpdb, $machine_translator, $default, $langs, $to_process, &$run_stats, $start_time = 0) {
+        // Ensure slug originals are populated before attempting translation
+        $this->ensure_slug_originals($wpdb);
+
+        $pending = array();
+        $total_pending = 0;
+        foreach ($langs as $lang) {
+            if ($lang === $default) continue;
+            $cnt = (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM {$wpdb->prefix}trp_slug_originals s
+                 LEFT JOIN {$wpdb->prefix}trp_slug_translations t ON (t.original_id = s.id AND t.language = %s)
+                 WHERE t.id IS NULL",
+                $lang
+            ));
+            $pending[$lang] = $cnt;
+            $total_pending += $cnt;
+        }
+        if ($total_pending === 0) return 0;
+
+        // Proportional allocation
+        $alloc = array();
+        foreach ($pending as $lang => $cnt) {
+            $alloc[$lang] = ($cnt > 0) ? max(1, (int) floor($to_process * ($cnt / $total_pending))) : 0;
+        }
+        // Cap total
+        $assigned = array_sum($alloc);
+        if ($assigned > $to_process) {
+            $ratio = $to_process / $assigned;
+            foreach ($alloc as $lang => $v) { $alloc[$lang] = max(1, (int) floor($v * $ratio)); }
+        }
+
+        $processed = 0;
+        $source_code = substr($default, 0, 2);
+        foreach ($alloc as $lang => $num) {
+            if ($num <= 0) continue;
+            if ($start_time > 0 && (microtime(true) - $start_time) >= self::CRON_TIME_LIMIT) break;
+
+            $slugs = $wpdb->get_results($wpdb->prepare(
+                "SELECT s.id AS original_id, s.original FROM {$wpdb->prefix}trp_slug_originals s
+                 LEFT JOIN {$wpdb->prefix}trp_slug_translations t ON (t.original_id = s.id AND t.language = %s)
+                 WHERE t.id IS NULL LIMIT %d",
+                $lang, $num
+            ), ARRAY_A);
+            if (empty($slugs)) continue;
+
+            $originals = wp_list_pluck($slugs, 'original');
+            $codes = method_exists($machine_translator, 'get_engine_specific_language_codes') ? $machine_translator->get_engine_specific_language_codes(array($lang)) : array();
+            $target_code = !empty($codes) ? $codes[0] : substr($lang, 0, 2);
+
+            // Protect HTML entities, shortcodes, and DNT words
+            $sc_maps = array();
+            $dnt_maps = array();
+            foreach ($originals as $i => $text) {
+                list($originals[$i], $sc_maps[$i]) = $this->protect_special_content($text);
+                list($originals[$i], $dnt_maps[$i]) = $this->protect_dnt_words($text);
+            }
+
+            $translations = $machine_translator->translate_array($originals, $target_code, $source_code);
+
+            // Post-process: retry failures, handle ##SAME##, retry untranslated
+            $translations = $this->post_process_translations($originals, $translations, $source_code, $target_code);
+
+            // Restore all protections
+            if (is_array($translations)) {
+                foreach ($translations as $i => $text) {
+                    if ($text === null) continue;
+                    if (!empty($dnt_maps[$i])) {
+                        $translations[$i] = $this->restore_dnt_words($translations[$i], $dnt_maps[$i]);
+                    }
+                    if (!empty($sc_maps[$i])) {
+                        $translations[$i] = $this->restore_special_content($translations[$i], $sc_maps[$i]);
+                    }
+                }
+            }
+
+            $lang_count = 0;
+            foreach ($slugs as $i => $s) {
+                if (!isset($translations[$i]) || empty($translations[$i])) continue;
+                $translated_slug = sanitize_title($translations[$i]);
+                $wpdb->insert($wpdb->prefix . 'trp_slug_translations', array(
+                    'original_id' => $s['original_id'],
+                    'translated'  => $translated_slug,
+                    'language'    => $lang,
+                    'status'      => 2,
+                ));
+                $processed++;
+                $lang_count++;
+            }
+            if (!isset($run_stats['processed'][$lang])) $run_stats['processed'][$lang] = 0;
+            $run_stats['processed'][$lang] += $lang_count;
+        }
+        return $processed;
+    }
+
+    /**
+     * Translate dictionary strings with interleaved round-robin.
+     *
+     * Same interleaving strategy as translate_gettext(): one mini-batch
+     * per language per round so all languages advance equally.
+     */
+    private function translate_dictionary($wpdb, $machine_translator, $default, $langs, $remaining, $lt_opts, &$run_stats, $start_time = 0) {
+        $os_table = $wpdb->prefix . 'trp_original_strings';
+
+        // Discover which languages have pending dictionary entries
+        $lang_list = array();
+        foreach ($langs as $lang) {
+            if ($lang === $default) continue;
+            $table = $wpdb->prefix . 'trp_dictionary_' . strtolower($default) . '_' . strtolower($lang);
+            if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table))) continue;
+            $cnt = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table} WHERE status = 0");
+            if ($cnt > 0) {
+                $lang_list[] = $lang;
+            }
+        }
+        if (empty($lang_list)) return 0;
+
+        $n = count($lang_list);
+        $start_idx = (int) get_option('transleti_dict_rr_index', 0) % $n;
+        $source_code = substr($default, 0, 2);
+        $processed = 0;
+        $chunk = 10; // LT max batch size
+
+        // Interleaved loop: rotate through languages, one chunk each
+        $idx = $start_idx;
+        $empty_streak = 0;
+        while ($processed < $remaining && $empty_streak < $n) {
+            if ($start_time > 0 && (microtime(true) - $start_time) >= self::CRON_TIME_LIMIT) break;
+
+            $lang = $lang_list[$idx];
+            $table = $wpdb->prefix . 'trp_dictionary_' . strtolower($default) . '_' . strtolower($lang);
+
+            $dict = $wpdb->get_results($wpdb->prepare(
+                "SELECT d.id, CASE WHEN d.original != %s THEN d.original ELSE COALESCE(o.original, %s) END AS original
+                 FROM {$table} d LEFT JOIN {$os_table} o ON d.original_id = o.id
+                 WHERE d.status = 0 ORDER BY d.id LIMIT %d",
+                '', '', $chunk
+            ), ARRAY_A);
+
+            if (empty($dict)) {
+                $empty_streak++;
+                $idx = ($idx + 1) % $n;
+                continue;
+            }
+            $empty_streak = 0;
+
+            $originals = wp_list_pluck($dict, 'original');
+            $codes = method_exists($machine_translator, 'get_engine_specific_language_codes') ? $machine_translator->get_engine_specific_language_codes(array($lang)) : array();
+            $target_code = !empty($codes) ? $codes[0] : substr($lang, 0, 2);
+
+            // Separate untranslatable strings
+            $skip_indices = array();
+            foreach ($originals as $i => $text) {
+                if ($this->is_untranslatable_string($text)) {
+                    $skip_indices[$i] = $text;
+                }
+            }
+
+            $to_translate = array();
+            $to_translate_map = array();
+            foreach ($originals as $i => $text) {
+                if (isset($skip_indices[$i])) continue;
+                $to_translate_map[count($to_translate)] = $i;
+                $to_translate[] = $text;
+            }
+
+            $sc_maps = array();
+            $dnt_maps = array();
+            foreach ($to_translate as $j => $text) {
+                list($to_translate[$j], $sc_maps[$j]) = $this->protect_special_content($text);
+                list($to_translate[$j], $dnt_maps[$j]) = $this->protect_dnt_words($text);
+            }
+
+            $lt_translations = array();
+            if (!empty($to_translate)) {
+                $lt_translations = $machine_translator->translate_array($to_translate, $target_code, $source_code);
+                $lt_translations = $this->post_process_translations($to_translate, $lt_translations, $source_code, $target_code);
+
+                if (is_array($lt_translations)) {
+                    foreach ($lt_translations as $j => $text) {
+                        if ($text === null) continue;
+                        if (!empty($dnt_maps[$j])) {
+                            $lt_translations[$j] = $this->restore_dnt_words($lt_translations[$j], $dnt_maps[$j]);
+                        }
+                        if (!empty($sc_maps[$j])) {
+                            $lt_translations[$j] = $this->restore_special_content($lt_translations[$j], $sc_maps[$j]);
+                        }
+                    }
+                }
+            }
+
+            $translations = array();
+            foreach ($skip_indices as $i => $text) {
+                $translations[$i] = $text;
+            }
+            if (is_array($lt_translations)) {
+                foreach ($lt_translations as $j => $text) {
+                    $translations[$to_translate_map[$j]] = $text;
+                }
+            }
+
+            $lang_count = 0;
+            foreach ($dict as $i => $s) {
+                if (!isset($translations[$i]) || empty($translations[$i])) continue;
+                $wpdb->update($table, array('translated' => $translations[$i], 'status' => 2), array('id' => $s['id']));
+                $processed++;
+                $lang_count++;
+            }
+            if (!isset($run_stats['processed'][$lang])) $run_stats['processed'][$lang] = 0;
+            $run_stats['processed'][$lang] += $lang_count;
+
+            $idx = ($idx + 1) % $n;
+        }
+
+        update_option('transleti_dict_rr_index', ($start_idx + 1) % $n);
+
+        return $processed;
+    }
+
+    /**
+     * Crawl pages to trigger TranslatePress string discovery.
+     *
+     * Visits translated URLs via HTTP so TranslatePress detects translatable strings.
+     * State is stored in wp_options for portability (no file system dependency).
+     * Crawls CRAWL_BATCH_SIZE pages per run, round-robin across languages.
+     */
+    /**
+     * True when TranslatePress has no strings recorded for this language yet.
+     *
+     * Used to force a crawl regardless of CRAWL_INTERVAL: with an empty
+     * dictionary there is nothing to translate, and only rendering pages puts
+     * strings there, so waiting out the interval would leave the language
+     * permanently untranslated after a wipe or when it is newly added.
+     *
+     * @param string $default Default language code (e.g. en_US).
+     * @param string $lang    Target language code.
+     * @return bool
+     */
+    private function language_has_no_strings($default, $lang) {
+        global $wpdb;
+        $table = $wpdb->prefix . 'trp_dictionary_' . strtolower($default) . '_' . strtolower($lang);
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
+            return true; // table not created yet → definitely needs crawling
+        }
+        return (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$table}`") === 0;
+    }
+
+    private function crawl_pages($default, $langs, $settings) {
+        $crawl_state = get_option('transleti_trp_crawl_state', array());
+        $url_slugs = isset($settings['url-slugs']) ? $settings['url-slugs'] : array();
+        $default_slug = isset($url_slugs[$default]) ? $url_slugs[$default] : strtolower($default);
+        $now = time();
+
+        // Build list of target languages
+        $target_langs = array();
+        foreach ($langs as $lang) {
+            if ($lang !== $default) {
+                $target_langs[] = $lang;
+            }
+        }
+        if (empty($target_langs)) return;
+
+        // Get all crawlable URLs (cached in transient for 1 hour)
+        $urls = get_transient('transleti_trp_crawl_urls');
+        if ($urls === false) {
+            $urls = $this->get_crawlable_urls();
+            set_transient('transleti_trp_crawl_urls', $urls, 3600);
+        }
+        if (empty($urls)) return;
+
+        // A language whose dictionary is empty has nothing discovered yet: either
+        // it was just added, or the translations were wiped. Crawling is what
+        // discovers strings (TranslatePress only records them while a page is
+        // rendered), so such a language MUST be crawled now — otherwise the
+        // 7-day CRAWL_INTERVAL keeps skipping pages that were crawled before the
+        // wipe and the site never re-translates on its own. Self-healing: no
+        // manual "clear crawl state" needed.
+        $force_crawl = array();
+        foreach ($target_langs as $lang) {
+            $force_crawl[$lang] = $this->language_has_no_strings($default, $lang);
+        }
+
+        // Find which language has the most uncrawled pages
+        $lang_pending = array();
+        foreach ($target_langs as $lang) {
+            $count = 0;
+            foreach ($urls as $page) {
+                $key = $lang . '|' . $page['id'];
+                if (!empty($force_crawl[$lang])
+                    || !isset($crawl_state[$key])
+                    || ($now - $crawl_state[$key]) > self::CRAWL_INTERVAL) {
+                    $count++;
+                }
+            }
+            $lang_pending[$lang] = $count;
+        }
+
+        $total_pending = array_sum($lang_pending);
+        if ($total_pending === 0) return;
+
+        // Round-robin: start from last crawl language index
+        $crawl_lang_idx = (int) get_option('transleti_trp_crawl_lang_idx', 0);
+        $n_langs = count($target_langs);
+        $crawled = 0;
+        $batch = self::CRAWL_BATCH_SIZE;
+
+        // Rotate through languages
+        $crawl_start = microtime(true);
+        for ($attempt = 0; $attempt < $n_langs && $crawled < $batch; $attempt++) {
+            if ((microtime(true) - $crawl_start) >= self::CRAWL_TIME_BUDGET) break;
+            $idx = ($crawl_lang_idx + $attempt) % $n_langs;
+            $lang = $target_langs[$idx];
+
+            if ($lang_pending[$lang] === 0) continue;
+
+            $lang_slug = isset($url_slugs[$lang]) ? $url_slugs[$lang] : strtolower($lang);
+            $per_lang = max(1, (int) ceil(($batch - $crawled) / max(1, $n_langs - $attempt)));
+
+            $lang_crawled = 0;
+            $site_url = rtrim(home_url(), '/');
+            foreach ($urls as $page) {
+                if ($lang_crawled >= $per_lang) break;
+                if ((microtime(true) - $crawl_start) >= self::CRAWL_TIME_BUDGET) break;
+
+                $key = $lang . '|' . $page['id'];
+                if (empty($force_crawl[$lang])
+                    && isset($crawl_state[$key])
+                    && ($now - $crawl_state[$key]) <= self::CRAWL_INTERVAL) {
+                    continue;
+                }
+
+                // Build translated URL: handle both cases where default
+                // language has a URL prefix and where it doesn't
+                if (strpos($page['url'], "/{$default_slug}/") !== false) {
+                    // Default language slug is in the URL — replace it
+                    $translated_url = str_replace("/{$default_slug}/", "/{$lang_slug}/", $page['url']);
+                } else {
+                    // No default language prefix — prepend target language slug
+                    $path = str_replace($site_url, '', $page['url']);
+                    $translated_url = $site_url . '/' . $lang_slug . $path;
+                }
+
+                $response = wp_remote_get($translated_url, array(
+                    'timeout'     => 5,
+                    'sslverify'   => false,
+                    'user-agent'  => 'TRP-Crawler/1.0 (internal string discovery)',
+                    'blocking'    => true,
+                ));
+
+                if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) < 400) {
+                    $crawl_state[$key] = $now;
+                    $crawled++;
+                    $lang_crawled++;
+                }
+
+                usleep(10000); // 10ms between requests
+            }
+        }
+
+        if ($crawled > 0) {
+            update_option('transleti_trp_crawl_state', $crawl_state, false);
+            update_option('transleti_trp_crawl_lang_idx', ($crawl_lang_idx + 1) % $n_langs, false);
+            transleti_log(sprintf('[Transleti-TRP-Batch] Crawled %d pages for string discovery', $crawled));
+        }
+    }
+
+    /**
+     * Get all crawlable URLs (published posts + public taxonomy terms).
+     */
+    /**
+     * Drop the cached crawlable-URL list so the next cron run rebuilds it and
+     * picks up newly published pages/terms immediately.
+     */
+    public function invalidate_crawl_urls() {
+        delete_transient('transleti_trp_crawl_urls');
+    }
+
+    private function get_crawlable_urls() {
+        $urls = array();
+
+        $post_types = get_post_types(array('public' => true), 'names');
+        $posts = get_posts(array(
+            'post_type'      => array_values($post_types),
+            'post_status'    => 'publish',
+            'posts_per_page' => -1,
+            'fields'         => 'ids',
+        ));
+
+        foreach ($posts as $pid) {
+            $permalink = get_permalink($pid);
+            if (!$permalink) continue;
+            $permalink = str_replace('http://', 'https://', $permalink);
+            $urls[] = array('id' => 'post_' . $pid, 'url' => $permalink);
+        }
+
+        $taxonomies = get_taxonomies(array('public' => true), 'names');
+        foreach ($taxonomies as $tax) {
+            $terms = get_terms(array('taxonomy' => $tax, 'hide_empty' => false));
+            if (is_wp_error($terms) || empty($terms)) continue;
+            foreach ($terms as $term) {
+                $link = get_term_link($term);
+                if (is_wp_error($link)) continue;
+                $link = str_replace('http://', 'https://', $link);
+                $urls[] = array('id' => 'term_' . $term->term_id, 'url' => $link);
+            }
+        }
+
+        return $urls;
+    }
+
+    /**
+     * Post-process translations: strip ##SAME##, retry failures individually,
+     * chunk long texts, and retry untranslated segments.
+     *
+     * @param array  $originals   Original texts sent for translation.
+     * @param mixed  $translations Array of translations (or null/false on total failure).
+     * @param string $source_code 2-letter source language code.
+     * @param string $target_code 2-letter target language code.
+     * @return array Cleaned array of translations.
+     */
+    private function post_process_translations($originals, $translations, $source_code, $target_code) {
+        if (!is_array($translations)) {
+            $translations = array_fill(0, count($originals), null);
+        }
+
+        // Ensure array has same size as originals
+        foreach ($originals as $i => $text) {
+            if (!isset($translations[$i])) {
+                $translations[$i] = null;
+            }
+        }
+
+        // Strip ##SAME## prefix
+        foreach ($translations as $i => $val) {
+            if ($val !== null && strpos($val, '##SAME##') === 0) {
+                $translations[$i] = substr($val, 8);
+            }
+        }
+
+        // Retry null translations (batch failures) individually via direct API
+        if ($this->api) {
+            foreach ($translations as $i => $val) {
+                if ($val === null && !empty($originals[$i])) {
+                    // Protect entities before individual retry
+                    list($protected, $retry_sc_map) = $this->protect_special_content($originals[$i]);
+                    if (strlen($protected) > self::CHUNK_MAX_CHARS) {
+                        $result = $this->translate_long_text($protected, $source_code, $target_code);
+                    } else {
+                        $result = $this->api->translate($protected, $source_code, $target_code);
+                    }
+                    if ($result !== false) {
+                        $translations[$i] = $this->restore_special_content($result, $retry_sc_map);
+                    }
+                }
+            }
+        }
+
+        // Detect untranslated segments (LT returned same text) and retry
+        if ($this->api) {
+            foreach ($translations as $i => $val) {
+                if ($val !== null && $this->is_same_text($originals[$i], $val)) {
+                    // Only retry phrases with 3+ words (skip short terms)
+                    // Also skip Latin placeholder text (lorem ipsum)
+                    if (str_word_count($originals[$i]) >= 3
+                        && !preg_match('/\b(lorem|ipsum|mollis|vivamus|senectus|pretium|primis|habitasse|ultricies|tortor|fusce|morbi|volutpat|risus|curae|malesuada|lacus|convallis|eleifend|facilisi|blandit|cursus|gravida|sociis|dapibus|feugiat|suscipit|taciti|sagittis|euismod|aptent|nullam|netus)\b/i', $originals[$i])) {
+                        $retry = $this->retry_untranslated_segment($originals[$i], $source_code, $target_code);
+                        if ($retry !== null) {
+                            $translations[$i] = $retry;
+                        }
+                    }
+                }
+            }
+        }
+
+        return $translations;
+    }
+
+    /**
+     * Check if two texts are effectively the same (translation unchanged).
+     * Normalizes HTML entities, case, and trailing punctuation.
+     *
+     * @param string $a Original text.
+     * @param string $b Translated text.
+     * @return bool True if texts are effectively identical.
+     */
+    private function is_same_text($a, $b) {
+        $normalize = function ($s) {
+            $s = html_entity_decode($s, ENT_QUOTES, 'UTF-8');
+            $s = str_replace('&amp;', '&', $s);
+            $s = mb_strtolower(trim($s), 'UTF-8');
+            $s = rtrim($s, '.,;:!? ');
+            return $s;
+        };
+        return $normalize($a) === $normalize($b);
+    }
+
+    /**
+     * Retry translating a segment that LibreTranslate returned unchanged.
+     * Uses two strategies:
+     * 1. Normalize (& → and, lowercase, add period) → translate → restore casing
+     * 2. Split at connectors (and, &, or, to, for, with) → translate parts → reassemble
+     *
+     * @param string $text   Original text.
+     * @param string $source 2-letter source language code.
+     * @param string $target 2-letter target language code.
+     * @return string|null Translated text, or null if all retries failed.
+     */
+    private function retry_untranslated_segment($text, $source, $target) {
+        if (!$this->api) return null;
+
+        // Protect HTML entities and shortcodes before normalization
+        list($text, $sc_map) = $this->protect_special_content($text);
+
+        // Detect casing style for restoration
+        $is_upper = (mb_strtoupper($text, 'UTF-8') === $text);
+        $is_title = (!$is_upper && preg_match('/^[A-Z\p{Lu}]/u', $text)
+                     && preg_match_all('/\b[A-Z\p{Lu}]/u', $text) >= 2);
+
+        // --- Strategy 1: Normalize & contextualize ---
+        $normalized = str_replace(array('&amp;', '&'), 'and', $text);
+        $normalized = mb_strtolower(trim($normalized), 'UTF-8') . '.';
+        $result = $this->api->translate($normalized, $source, $target);
+        if ($result !== false) {
+            $result = rtrim($result, '. ');
+            if (!$this->is_same_text($text, $result) && mb_strlen($result) > 2) {
+                // Restore casing
+                if ($is_upper) {
+                    $result = mb_strtoupper($result, 'UTF-8');
+                } elseif ($is_title) {
+                    $result = mb_convert_case($result, MB_CASE_TITLE, 'UTF-8');
+                }
+                // Restore entities and shortcodes
+                $result = $this->restore_special_content($result, $sc_map);
+                transleti_log(sprintf(
+                    '[Transleti-TRP] Retry success (normalize): "%s" -> "%s"',
+                    mb_substr($text, 0, 60), mb_substr($result, 0, 60)
+                ));
+                return $result;
+            }
+        }
+
+        // --- Strategy 2: Split at connectors, translate parts individually ---
+        $connector_pattern = '/(\s+(?:&amp;|&|and|or|to|for|with)\s+)/i';
+        $parts = preg_split($connector_pattern, $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if (count($parts) >= 3) {
+            $translated_parts = array();
+            $any_different = false;
+            foreach ($parts as $part) {
+                $trimmed = trim($part);
+                if (preg_match('/^(&amp;|&|and|or|to|for|with)$/i', $trimmed)) {
+                    // Translate connector word alone
+                    $r = $this->api->translate($trimmed, $source, $target);
+                    $translated_parts[] = ' ' . ($r !== false ? trim($r) : $trimmed) . ' ';
+                } else {
+                    // Translate content part
+                    $r = $this->api->translate($part, $source, $target);
+                    if ($r !== false && !$this->is_same_text($part, $r)) {
+                        $translated_parts[] = $r;
+                        $any_different = true;
+                    } else {
+                        // Sub-part also failed — try lowercase+period
+                        $lc = mb_strtolower(trim($part), 'UTF-8') . '.';
+                        $r2 = $this->api->translate($lc, $source, $target);
+                        if ($r2 !== false && !$this->is_same_text($part, $r2)) {
+                            $r2 = rtrim($r2, '. ');
+                            if ($is_upper) {
+                                $r2 = mb_strtoupper($r2, 'UTF-8');
+                            } elseif ($is_title) {
+                                $r2 = mb_convert_case($r2, MB_CASE_TITLE, 'UTF-8');
+                            }
+                            $translated_parts[] = $r2;
+                            $any_different = true;
+                        } else {
+                            $translated_parts[] = $part;
+                        }
+                    }
+                }
+            }
+            if ($any_different) {
+                $reassembled = trim(preg_replace('/\s{2,}/', ' ', implode('', $translated_parts)));
+                // Restore entities and shortcodes
+                $reassembled = $this->restore_special_content($reassembled, $sc_map);
+                transleti_log(sprintf(
+                    '[Transleti-TRP] Retry success (split): "%s" -> "%s"',
+                    mb_substr($text, 0, 60), mb_substr($reassembled, 0, 60)
+                ));
+                return $reassembled;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Translate long text by chunking into pieces under CHUNK_MAX_CHARS.
+     * Three-phase splitting: double newlines → single newlines → HTML block tags.
+     *
+     * @param string $text   Full text to translate.
+     * @param string $source 2-letter source language code.
+     * @param string $target 2-letter target language code.
+     * @return string|false Translated text or false on failure.
+     */
+    private function translate_long_text($text, $source, $target) {
+        if (!$this->api) return false;
+
+        if (strlen($text) <= self::CHUNK_MAX_CHARS) {
+            return $this->api->translate($text, $source, $target);
+        }
+
+        // Phase 1: Split on double newlines (paragraph breaks)
+        $parts = preg_split('/(\n\n|\r\n\r\n)/', $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        $chunks = array();
+        $current = '';
+        foreach ($parts as $part) {
+            if (strlen($current) + strlen($part) > self::CHUNK_MAX_CHARS && !empty($current)) {
+                $chunks[] = $current;
+                $current = $part;
+            } else {
+                $current .= $part;
+            }
+        }
+        if (!empty($current)) {
+            $chunks[] = $current;
+        }
+
+        // Phase 2: Split oversized chunks on single newlines
+        $final_chunks = array();
+        foreach ($chunks as $chunk) {
+            if (strlen($chunk) <= self::CHUNK_MAX_CHARS) {
+                $final_chunks[] = $chunk;
+                continue;
+            }
+            $lines = preg_split('/(\n|\r\n)/', $chunk, -1, PREG_SPLIT_DELIM_CAPTURE);
+            $sub = '';
+            foreach ($lines as $line) {
+                if (strlen($sub) + strlen($line) > self::CHUNK_MAX_CHARS && !empty($sub)) {
+                    $final_chunks[] = $sub;
+                    $sub = $line;
+                } else {
+                    $sub .= $line;
+                }
+            }
+            if (!empty($sub)) {
+                $final_chunks[] = $sub;
+            }
+        }
+
+        // Phase 3: Split on HTML block closing tags
+        $safe_chunks = array();
+        foreach ($final_chunks as $chunk) {
+            if (strlen($chunk) <= self::CHUNK_MAX_CHARS) {
+                $safe_chunks[] = $chunk;
+                continue;
+            }
+            $block_parts = preg_split('/(<\/(?:p|li|ul|ol|div|h[1-6]|tr|td|th|section|article|blockquote)>)/i', $chunk, -1, PREG_SPLIT_DELIM_CAPTURE);
+            $sub = '';
+            foreach ($block_parts as $piece) {
+                if (strlen($sub) + strlen($piece) > self::CHUNK_MAX_CHARS && !empty($sub)) {
+                    $safe_chunks[] = $sub;
+                    $sub = $piece;
+                } else {
+                    $sub .= $piece;
+                }
+            }
+            if (!empty($sub)) {
+                $safe_chunks[] = $sub;
+            }
+        }
+
+        // Translate each chunk
+        $translated_parts = array();
+        foreach ($safe_chunks as $i => $chunk) {
+            if (empty(trim($chunk))) {
+                $translated_parts[] = $chunk;
+                continue;
+            }
+            $result = $this->api->translate($chunk, $source, $target);
+            if ($result === false) {
+                transleti_log(sprintf(
+                    '[Transleti-TRP] Chunk %d/%d failed (length: %d) - aborting',
+                    $i + 1, count($safe_chunks), strlen($chunk)
+                ));
+                return false;
+            }
+            $translated_parts[] = $result;
+        }
+
+        return implode('', $translated_parts);
+    }
+
+    /**
+     * Protect HTML entities and WordPress shortcodes from translation.
+     *
+     * Replaces &entity; / &#nnnn; / &#xHH; patterns and [shortcode ...] patterns
+     * with numbered placeholders that LibreTranslate will pass through unchanged.
+     *
+     * @param string $text Text to protect.
+     * @return array Array of (protected text, placeholder map).
+     */
+    /**
+     * Check if a string is a pure placeholder/template that should not be translated.
+     * These strings are copied as-is since they have no real translatable text.
+     */
+    private function is_untranslatable_string($text) {
+        $text = trim($text);
+        if ($text === '') return true;
+
+        // Pure numeric (already handled by promote_untranslated, but catch here too)
+        if (preg_match('/^[0-9]+$/', $text)) return true;
+
+        // Template placeholders: %astra%, %theme_name%, etc.
+        if (preg_match('/^%[a-zA-Z_][a-zA-Z0-9_-]*%$/', $text)) return true;
+
+        // Double-percent template tags: %%post_title%%, %%sep%%, etc.
+        if (preg_match('/^%%[a-zA-Z_][a-zA-Z0-9_-]*%%$/', $text)) return true;
+
+        // Printf format specifiers alone: %s, %d, %1$s, %2$d, etc.
+        if (preg_match('/^%[0-9]*\$?[sdfbcoeEgGhHuUxX]$/', $text)) return true;
+
+        // File paths and media URLs — translating these breaks images/assets
+        if (preg_match('/\.(jpg|jpeg|png|gif|svg|webp|ico|bmp|tiff|avif|mp4|mp3|pdf|zip|css|js|woff2?|ttf|eot)(\?[^\s]*)?$/i', $text)) return true;
+
+        // Paths starting with /wp-content/ or /uploads/
+        if (preg_match('#^/?(wp-content|uploads|wp-includes|wp-admin)/#i', $text)) return true;
+
+        // Full URLs (http/https) — not translatable text
+        if (preg_match('#^https?://#i', $text)) return true;
+
+        // Data URIs
+        if (preg_match('/^data:/i', $text)) return true;
+
+        // CSS values: hex colors, rgba, var(), calc(), etc.
+        if (preg_match('/^(#[0-9a-fA-F]{3,8}|rgba?\(|var\(|calc\(|url\()/i', $text)) return true;
+
+        // Pure HTML tags without text content (img, br, hr, input, etc.)
+        if (preg_match('/^<(img|br|hr|input|meta|link|source|track|wbr|embed|area)\b[^>]*\/?>$/i', $text)) return true;
+
+        return false;
+    }
+
+    private function protect_special_content($text) {
+        $map = array();
+        $idx = 0;
+
+        // 1. Protect HTML entities: &copy; &#8217; &#x200B; &amp; &hellip; etc.
+        $text = preg_replace_callback('/&(?:#(?:x[0-9a-fA-F]+|[0-9]+)|[a-zA-Z][a-zA-Z0-9]*);/', function ($m) use (&$map, &$idx) {
+            $ph = 'HTEPH' . $idx++;
+            $map[$ph] = $m[0];
+            return $ph;
+        }, $text);
+
+        // 2. Protect WordPress shortcodes: [tag], [tag attr="val"], [/tag]
+        //    Runs AFTER entity protection so [&hellip;] becomes [HTEPH0] first.
+        $text = preg_replace_callback('/\[(\/?[a-zA-Z_][a-zA-Z0-9_-]*)(?:\s[^\]]*)?\]/', function ($m) use (&$map, &$idx) {
+            $ph = 'SCPH' . $idx++;
+            $map[$ph] = $m[0];
+            return $ph;
+        }, $text);
+
+        return array($text, $map);
+    }
+
+    /**
+     * Restore HTML entities and shortcodes from placeholders.
+     *
+     * Restores SCPH (shortcode) placeholders first because their stored values
+     * may contain HTEPH (entity) placeholders from the protection phase.
+     *
+     * @param string $text Text with placeholders.
+     * @param array  $map  Placeholder-to-original map.
+     * @return string Restored text.
+     */
+    private function restore_special_content($text, $map) {
+        if (empty($map)) return $text;
+
+        // Restore shortcodes first (SCPH values may contain HTEPH references)
+        foreach ($map as $ph => $orig) {
+            if (strpos($ph, 'SCPH') === 0) {
+                $text = str_replace($ph, $orig, $text);
+            }
+        }
+        // Then restore HTML entities
+        foreach ($map as $ph => $orig) {
+            if (strpos($ph, 'HTEPH') === 0) {
+                $text = str_replace($ph, $orig, $text);
+            }
+        }
+        return $text;
+    }
+
+    /**
+     * Replace "Do Not Translate" words with numbered placeholders.
+     *
+     * @param string $text Text to protect.
+     * @return array Array of (protected text, placeholder map).
+     */
+    private function protect_dnt_words($text) {
+        static $words = null;
+        if ($words === null) {
+            $opts = get_option('transleti_settings', array());
+            $raw  = isset($opts['do_not_translate']) ? $opts['do_not_translate'] : '';
+            $words = array_filter(array_map('trim', explode("\n", $raw)));
+            usort($words, function($a, $b) { return strlen($b) - strlen($a); });
+        }
+        if (empty($words)) return array($text, array());
+
+        $map = array();
+        $idx = 0;
+        foreach ($words as $word) {
+            if (empty($word)) continue;
+            if (strpos($text, $word) !== false) {
+                $placeholder = 'DNTPH' . $idx;
+                $map[$placeholder] = $word;
+                $text = str_replace($word, $placeholder, $text);
+                $idx++;
+            }
+        }
+        return array($text, $map);
+    }
+
+    /**
+     * Restore original words from DNT placeholders.
+     *
+     * @param string $text  Text with placeholders.
+     * @param array  $map   Placeholder-to-word map.
+     * @return string Restored text.
+     */
+    private function restore_dnt_words($text, $map) {
+        foreach ($map as $placeholder => $word) {
+            $text = str_replace($placeholder, $word, $text);
+        }
+        return $text;
+    }
+// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL, WordPress.DB.PreparedSQLPlaceholders, PluginCheck.Security.DirectDB
+}

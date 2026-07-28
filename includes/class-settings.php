@@ -239,7 +239,7 @@ class Transleti_Settings {
             'translatepress' => [
                 'label'     => 'TranslatePress',
                 'active'    => class_exists( 'TRP_Translate_Press' ),
-                'supported' => false, // adapter not shipped/verified yet → shown as "Coming soon"
+                'supported' => true,
             ],
             'polylang' => [
                 'label'     => 'Polylang',
@@ -258,7 +258,21 @@ class Transleti_Settings {
     private function render_connector_tab(): void {
         $plugins = $this->get_connector_plugins();
         $enabled = ( 'off' !== get_option( 'transleti_connector_mode', 'auto' ) );
-        $chosen  = (string) get_option( 'transleti_multilingual_plugin', '' );
+        // Which radio is pre-selected. The stored value can go stale — a site that
+        // ran WPML and later switched to TranslatePress keeps 'wpml' saved, so the
+        // active plugin showed as "Active" while a different (inactive) one stayed
+        // selected. Fall back to whatever is actually active and supported, which
+        // is also what the mode resolver engages, so the screen matches reality.
+        $chosen = (string) get_option( 'transleti_multilingual_plugin', '' );
+        if ( '' === $chosen || empty( $plugins[ $chosen ]['active'] ) || empty( $plugins[ $chosen ]['supported'] ) ) {
+            $chosen = '';
+            foreach ( $plugins as $key => $info ) {
+                if ( ! empty( $info['active'] ) && ! empty( $info['supported'] ) ) {
+                    $chosen = $key;
+                    break;
+                }
+            }
+        }
 
         // Post-save notice (read-only flag after our own admin-post redirect).
         $notice = isset( $_GET['transleti_connector'] ) ? sanitize_key( wp_unslash( $_GET['transleti_connector'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only flag, no state change
@@ -269,7 +283,7 @@ class Transleti_Settings {
         } elseif ( 'reset' === $notice ) {
             echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'All translations cleared. The plugin will re-translate everything automatically on the next cron run.', 'transleti-translator' ) . '</p></div>';
         } elseif ( 'needplugin' === $notice ) {
-            echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Connector mode needs a supported multilingual plugin (currently WPML) installed and active. Nothing was enabled.', 'transleti-translator' ) . '</p></div>';
+            echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Connector mode needs a supported multilingual plugin (WPML or TranslatePress) installed and active. Nothing was enabled.', 'transleti-translator' ) . '</p></div>';
         }
         ?>
         <h3 class="transleti-section-title"><?php esc_html_e( 'Connector Mode', 'transleti-translator' ); ?></h3>
@@ -344,9 +358,9 @@ class Transleti_Settings {
                     <td>
                         <label>
                             <input type="checkbox" name="connector_enabled" value="1" <?php checked( $enabled ); ?> />
-                            <?php esc_html_e( 'Automatically switch to Connector Mode when WPML is active', 'transleti-translator' ); ?>
+                            <?php esc_html_e( 'Automatically switch to Connector Mode when WPML or TranslatePress is active', 'transleti-translator' ); ?>
                         </label>
-                        <p class="description"><?php esc_html_e( 'Recommended. While WPML is active, Transleti stops managing languages on its own and only feeds it translations — avoiding conflicts. Unchecking this forces Standalone mode and deactivates WPML to prevent conflicts; its data is kept and reactivating it returns to Connector Mode.', 'transleti-translator' ); ?></p>
+                        <p class="description"><?php esc_html_e( 'Recommended. While your multilingual plugin is active, Transleti stops managing languages on its own and only feeds it translations — avoiding conflicts. Unchecking this forces Standalone mode and deactivates that plugin to prevent conflicts; its data is kept and reactivating it returns to Connector Mode.', 'transleti-translator' ); ?></p>
                     </td>
                 </tr>
             </table>
@@ -355,13 +369,14 @@ class Transleti_Settings {
         </form>
 
         <?php
-        // Conflict resolver: Standalone is active but WPML is still running.
-        // Offer an explicit, confirmed deactivation (never silent). WPML-only —
-        // it is the sole plugin Connector Mode engages for, so the "reactivating
-        // returns to Connector Mode" promise below only holds for WPML.
+        // Conflict resolver: Standalone is active but a supported multilingual
+        // plugin (WPML / TranslatePress) is still running. Offer an explicit,
+        // confirmed deactivation (never silent). Both have a Connector adapter, so
+        // the "reactivating returns to Connector Mode" promise below holds.
         $ml_wpml = defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' );
-        if ( $ml_wpml && ! Transleti_Mode::is_connector() ) :
-            $which = 'WPML';
+        $ml_trp  = class_exists( 'TRP_Translate_Press' );
+        if ( ( $ml_wpml || $ml_trp ) && ! Transleti_Mode::is_connector() ) :
+            $which = $ml_wpml ? 'WPML' : 'TranslatePress';
             ?>
             <div class="notice notice-warning inline" style="margin-top:24px;padding:12px">
                 <p style="margin:.2em 0">
@@ -411,10 +426,10 @@ class Transleti_Settings {
                 <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
                     <input type="hidden" name="action" value="transleti_reset_connector" />
                     <?php wp_nonce_field( 'transleti_reset_connector' ); ?>
-                    <button type="submit" class="button button-link-delete" data-confirm="<?php echo esc_attr__( 'This deletes ALL automatic translations so the plugin re-translates everything from scratch. Meant for testing. Continue?', 'transleti-translator' ); ?>">
+                    <button type="submit" class="button button-link-delete" style="vertical-align:middle" data-confirm="<?php echo esc_attr__( 'This deletes ALL automatic translations so the plugin re-translates everything from scratch. Meant for testing. Continue?', 'transleti-translator' ); ?>">
                         <?php esc_html_e( 'Clear all translations (testing)', 'transleti-translator' ); ?>
                     </button>
-                    <span class="description" style="margin-left:8px"><?php esc_html_e( 'Re-translates from scratch on the next cron run.', 'transleti-translator' ); ?></span>
+                    <span class="description" style="margin-left:8px;vertical-align:middle"><?php esc_html_e( 'Re-translates from scratch on the next cron run.', 'transleti-translator' ); ?></span>
                 </form>
             </div>
         </div>
@@ -526,6 +541,124 @@ class Transleti_Settings {
      * Explicit + confirmed (JS dialog). Not a management feature — WPML owns
      * translation management; this is only a dev/test shortcut.
      */
+    /**
+     * Translation coverage in TranslatePress mode.
+     *
+     * TranslatePress stores strings in `trp_dictionary_{src}_{tgt}` (page text)
+     * and `trp_gettext_{tgt}` (theme/plugin strings); a row counts as done when
+     * `translated` is not empty. Rows only appear once a page has been rendered
+     * or crawled, so early on the totals grow as discovery advances — that is
+     * expected, not a stall.
+     *
+     * @return array{total:int,completed:int,remaining:int,running:bool,per_language:array}
+     */
+    private function compute_trp_coverage(): array {
+        global $wpdb;
+
+        $result = [
+            'total'        => 0,
+            'completed'    => 0,
+            'remaining'    => 0,
+            'running'      => (bool) get_transient( 'transleti_trp_batch_lock' ),
+            'per_language' => [],
+        ];
+
+        $settings = get_option( 'trp_settings', [] );
+        $default  = $settings['default-language'] ?? '';
+        $langs    = $settings['translation-languages'] ?? [];
+        if ( '' === $default || ! is_array( $langs ) ) {
+            return $result;
+        }
+
+        $names = $settings['translation-languages-names'] ?? [];
+
+        // Discovery progress must be part of the bar. TranslatePress only records
+        // a string once a page has been rendered, and our crawler translates what
+        // it finds almost immediately — so "translated / discovered" sits at 100%
+        // from the first run and the bar would always be green at 100%, hiding the
+        // fact that most of the site has not been processed yet. Counting crawled
+        // pages alongside the strings makes the bar show real progress and only
+        // turn green when every page has been crawled AND translated.
+        $crawl_state = get_option( 'transleti_trp_crawl_state', [] );
+        if ( ! is_array( $crawl_state ) ) {
+            $crawl_state = [];
+        }
+        $urls        = get_transient( 'transleti_trp_crawl_urls' );
+        $pages_total = is_array( $urls ) ? count( $urls ) : (int) $wpdb->get_var(
+            "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_type IN ('page','post','product')"
+        );
+
+        // Count only pages that are in the CURRENT crawlable list. Counting every
+        // crawl_state entry and capping at the total reported 100% while real
+        // pages were still missing: stale entries (deleted pages, old term URLs)
+        // padded the count. Scoping to the live list makes the bar honest.
+        $crawl_ids = is_array( $urls ) ? array_column( $urls, 'id' ) : [];
+        if ( $crawl_ids ) {
+            $pages_total      = count( $crawl_ids );
+            $crawled_per_lang = [];
+            foreach ( $langs as $lang ) {
+                $n = 0;
+                foreach ( $crawl_ids as $id ) {
+                    if ( isset( $crawl_state[ $lang . '|' . $id ] ) ) {
+                        $n++;
+                    }
+                }
+                $crawled_per_lang[ $lang ] = $n;
+            }
+        } else {
+            $crawled_per_lang = [];
+            foreach ( array_keys( $crawl_state ) as $key ) {
+                $pos = strpos( (string) $key, '|' );
+                if ( false !== $pos ) {
+                    $code = substr( (string) $key, 0, $pos );
+                    $crawled_per_lang[ $code ] = ( $crawled_per_lang[ $code ] ?? 0 ) + 1;
+                }
+            }
+        }
+
+        foreach ( $langs as $lang ) {
+            if ( $lang === $default ) {
+                continue;
+            }
+
+            // Pages crawled for this language (capped: the state can hold entries
+            // for URLs that no longer exist).
+            $crawled = min( (int) ( $crawled_per_lang[ $lang ] ?? 0 ), $pages_total );
+
+            $total = $pages_total;
+            $done  = $crawled;
+
+            foreach ( [
+                $wpdb->prefix . 'trp_dictionary_' . strtolower( $default ) . '_' . strtolower( $lang ),
+                $wpdb->prefix . 'trp_gettext_' . strtolower( $lang ),
+            ] as $table ) {
+                // Table names are built from TranslatePress language codes (not user
+                // input) and verified to exist right below, so they cannot be bound
+                // as placeholders.
+                // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+                    continue;
+                }
+                $total += (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
+                $done  += (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE translated <> '' AND translated IS NOT NULL" );
+                // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            }
+
+            $result['total']     += $total;
+            $result['completed'] += $done;
+
+            $result['per_language'][] = [
+                'code'      => $lang,
+                'name'      => $names[ $lang ] ?? $lang,
+                'total'     => $total,
+                'completed' => $done,
+            ];
+        }
+
+        $result['remaining'] = max( 0, $result['total'] - $result['completed'] );
+        return $result;
+    }
+
     public function handle_reset_connector_translations(): void {
         if ( ! current_user_can( 'manage_options' ) ) {
             wp_die( esc_html__( 'Unauthorized', 'transleti-translator' ) );
@@ -533,6 +666,43 @@ class Transleti_Settings {
         check_admin_referer( 'transleti_reset_connector' );
 
         global $wpdb;
+
+        // TranslatePress mode: wipe ITS tables (that is where the translations
+        // live) and reset the crawler bookkeeping, otherwise the 7-day
+        // CRAWL_INTERVAL would keep skipping pages that were already crawled and
+        // nothing would be re-discovered or re-translated.
+        if ( Transleti_Mode::detector()->is_translatepress() ) {
+            $wiped = 0;
+            // All identifiers here are literal prefixes plus TranslatePress's own
+            // table names discovered via SHOW TABLES — never user input — and table
+            // names cannot be passed as prepared placeholders.
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            foreach ( [ 'trp_dictionary_%', 'trp_gettext_%' ] as $like ) {
+                foreach ( $wpdb->get_col( "SHOW TABLES LIKE '{$wpdb->prefix}{$like}'" ) as $table ) {
+                    $wiped += (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
+                    $wpdb->query( "TRUNCATE TABLE `{$table}`" );
+                }
+            }
+            $slug_table = $wpdb->prefix . 'trp_slug_translation';
+            if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $slug_table ) ) === $slug_table ) {
+                $wpdb->query( "TRUNCATE TABLE `{$slug_table}`" );
+            }
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+            delete_option( 'transleti_trp_crawl_state' );
+            delete_transient( 'transleti_trp_crawl_urls' );
+            delete_transient( 'transleti_trp_batch_lock' );
+            delete_transient( 'transleti_connector_coverage' );
+
+            transleti_log( '[Transleti-TRP] Reset: ' . $wiped . ' rows wiped, crawl state cleared' );
+
+            wp_safe_redirect( add_query_arg(
+                [ 'page' => $this->page_slug, 'tab' => 'connector', 'transleti_connector' => 'reset' ],
+                admin_url( 'admin.php' )
+            ) );
+            exit;
+        }
+
         $default   = apply_filters( 'wpml_default_language', null );
         $languages = apply_filters( 'wpml_active_languages', null, [ 'skip_missing' => 0 ] );
 
@@ -646,17 +816,17 @@ class Transleti_Settings {
         if ( ! current_user_can( 'manage_options' ) ) {
             return;
         }
-        // Only WPML has a verified Connector adapter today (TranslatePress /
-        // Polylang are "coming soon"), so only warn about the WPML + Standalone
-        // conflict. Suggesting Connector Mode for TP would be wrong — the mode
-        // resolver keeps TP sites in Standalone, so there is no conflict to fix
-        // by switching, and offering it would send them to a dead end.
+        // WPML and TranslatePress both have a verified Connector adapter, so warn
+        // about either of them running while Transleti is still in Standalone.
+        // (Polylang is "coming soon": the mode resolver keeps those sites in
+        // Standalone, so offering Connector Mode there would be a dead end.)
         $wpml = defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' );
-        if ( ! $wpml || Transleti_Mode::is_connector() ) {
-            return; // no WPML, or already in connector mode → nothing to warn about
+        $trp  = class_exists( 'TRP_Translate_Press' );
+        if ( ( ! $wpml && ! $trp ) || Transleti_Mode::is_connector() ) {
+            return; // no supported plugin, or already in connector mode → nothing to warn about
         }
 
-        $which = 'WPML';
+        $which = $wpml ? 'WPML' : 'TranslatePress';
         $url   = admin_url( 'admin.php?page=' . $this->page_slug . '&tab=connector' );
         ?>
         <div class="notice notice-warning">
@@ -700,6 +870,14 @@ class Transleti_Settings {
         $cached = get_transient( 'transleti_connector_coverage' );
         if ( is_array( $cached ) ) {
             return $cached;
+        }
+
+        // TranslatePress keeps its translations in its own tables instead of
+        // duplicated posts, so coverage is measured there.
+        if ( Transleti_Mode::detector()->is_translatepress() ) {
+            $result = $this->compute_trp_coverage();
+            set_transient( 'transleti_connector_coverage', $result, 60 );
+            return $result;
         }
 
         $result = [

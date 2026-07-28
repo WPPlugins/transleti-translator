@@ -177,6 +177,10 @@ class Transleti_Core {
             return;
         }
 
+        // Standalone: neither connector cron should exist (the site may be coming
+        // back from WPML/TranslatePress).
+        $this->cleanup_inactive_mode_crons();
+
         // Run schema migrations if the stored version is older than the running plugin.
         // Activation hook only fires on first activation, so plugin upgrades need this
         // to pick up new tables without requiring a manual deactivate/reactivate.
@@ -233,7 +237,37 @@ class Transleti_Core {
      * Phase 2 will additionally wire Transleti_Engine_Adapter + the ported WPML
      * adapter classes into this set.
      */
+    /**
+     * Unschedule the cron of whichever engine is NOT driving the site right now.
+     *
+     * Each batch translator schedules its own every-minute event from its
+     * constructor, and that event survives when the site switches multilingual
+     * plugin (or goes back to Standalone) — leaving a cron that fires forever for
+     * a plugin that is no longer there. Harmless (the batch exits immediately)
+     * but it is dead weight in wp-cron. Runs on every boot, so switching modes in
+     * either direction self-heals: the leftover event is dropped and the active
+     * mode's batch re-registers its own on init/wp_loaded.
+     */
+    private function cleanup_inactive_mode_crons(): void {
+        $connector = Transleti_Mode::is_connector();
+        $detector  = $connector ? Transleti_Mode::detector() : null;
+
+        $active = [
+            'transleti_trp_batch_translate'  => $connector && $detector->is_translatepress(),
+            'transleti_wpml_batch_translate' => $connector && $detector->is_wpml(),
+        ];
+
+        foreach ( $active as $hook => $is_active ) {
+            // Only touch the cron array when there is actually something to remove.
+            if ( ! $is_active && wp_next_scheduled( $hook ) ) {
+                wp_clear_scheduled_hook( $hook );
+            }
+        }
+    }
+
     private function init_connector_components(): void {
+        $this->cleanup_inactive_mode_crons();
+
         $this->components['languages']  = new Transleti_Languages();
         $this->components['settings']   = new Transleti_Settings( $this->settings );
         $this->components['user_roles'] = new Transleti_User_Roles( $this->settings );
@@ -250,6 +284,33 @@ class Transleti_Core {
             if ( is_admin() ) {
                 $this->components['wpml_dashboard'] = new Transleti_WPML_Dashboard_Widget();
             }
+        }
+
+        // TranslatePress connector adapter. The integration is inverted compared to
+        // WPML: TranslatePress owns the translation flow and CALLS US as one of its
+        // machine-translation engines (registered via the trp_* filters in
+        // register_connector_hooks), storing everything in its own tables. On top of
+        // that, the batch translator proactively fills those tables (gettext,
+        // dictionary, slugs) on a cron instead of waiting for a visitor to hit an
+        // untranslated page. Both routes go through Transleti_Engine_Adapter, so the
+        // billing gate applies exactly as in WPML mode.
+        if ( Transleti_Mode::detector()->is_translatepress() ) {
+            $this->components['trp_batch'] = new Transleti_TRP_Batch_Translator();
+            // SEO gate: serve the "translation in progress" 503 page instead of a
+            // half-translated one, same behaviour as Standalone and WPML mode.
+            $this->components['trp_hide'] = new Transleti_Hide_Untranslated_Listings();
+            // Stop TranslatePress rewriting media/file URLs into per-language URLs
+            // (broken images/downloads), and register new post slugs for translation
+            // as soon as a post is saved.
+            $this->components['trp_media'] = new Transleti_Block_Media_Translation();
+            $this->components['trp_slug']  = new Transleti_Auto_Slug();
+            if ( is_admin() ) {
+                $this->components['trp_dashboard'] = new Transleti_Translation_Dashboard_Widget();
+            }
+            // NOTE: these classes used to instantiate themselves at the bottom of
+            // their own file. That was removed on purpose — the autoloader can pull
+            // a class in from anywhere, which would register its hooks even in
+            // Standalone mode and break connector-mode mutual exclusion.
         }
     }
 
@@ -278,25 +339,42 @@ class Transleti_Core {
             add_action( 'wp_ajax_transleti_connector_coverage', [ $settings, 'ajax_connector_coverage' ] );
         }
 
-        // WPML omits WooCommerce (and other) translatable CPTs from its per-
-        // language query filter when the CPT is registered AFTER WPML builds that
-        // list (WooCommerce registers `product` on init) — so the shop/product
-        // archives show products in EVERY language. Re-add any post type WPML
-        // itself marks translatable (custom_posts_sync_option = 1) that it left
-        // out, so its language query filter applies to them.
-        add_filter( 'get_translatable_documents_all', [ $this, 'ensure_translatable_cpts' ] );
+        // --- WPML-only hooks -------------------------------------------------
+        // Guarded: these read and write WPML's own settings/APIs, so they must not
+        // run on a TranslatePress site (where they would touch an icl_* option
+        // that does not belong to the active multilingual plugin).
+        if ( Transleti_Mode::detector()->is_wpml() ) {
+            // WPML omits WooCommerce (and other) translatable CPTs from its per-
+            // language query filter when the CPT is registered AFTER WPML builds that
+            // list (WooCommerce registers `product` on init) — so the shop/product
+            // archives show products in EVERY language. Re-add any post type WPML
+            // itself marks translatable (custom_posts_sync_option = 1) that it left
+            // out, so its language query filter applies to them.
+            add_filter( 'get_translatable_documents_all', [ $this, 'ensure_translatable_cpts' ] );
 
-        // Form plugins have no WPML glue (unlike WooCommerce → WCML), so their
-        // form CPT is never marked translatable and forms stay in one language.
-        // Mark known form CPTs translatable in WPML so the engine translates them.
-        add_action( 'init', [ $this, 'ensure_form_cpts_translatable' ], 20 );
+            // Form plugins have no WPML glue (unlike WooCommerce → WCML), so their
+            // form CPT is never marked translatable and forms stay in one language.
+            // Mark known form CPTs translatable in WPML so the engine translates them.
+            add_action( 'init', [ $this, 'ensure_form_cpts_translatable' ], 20 );
 
-        // Form plugins (SureForms, etc.) embed a form via a FIXED-id shortcode,
-        // so a translated form would never appear on a secondary-language page —
-        // the shortcode always renders the original. Re-render the shortcode with
-        // the current language's translated form id (falls back to the original
-        // when no translation exists, so untranslated forms are unaffected).
-        add_filter( 'do_shortcode_tag', [ $this, 'remap_form_shortcode' ], 10, 3 );
+            // Form plugins (SureForms, etc.) embed a form via a FIXED-id shortcode,
+            // so a translated form would never appear on a secondary-language page —
+            // the shortcode always renders the original. Re-render the shortcode with
+            // the current language's translated form id (falls back to the original
+            // when no translation exists, so untranslated forms are unaffected).
+            add_filter( 'do_shortcode_tag', [ $this, 'remap_form_shortcode' ], 10, 3 );
+        }
+
+        // --- TranslatePress-only hooks ---------------------------------------
+        // Register Transleti as one of TranslatePress's automatic-translation
+        // engines. TRP then calls Transleti_LibreTranslate_Translator whenever it
+        // needs a string translated (on-demand), while our cron batch fills its
+        // tables proactively. Registered at load time so the filters are in place
+        // before TRP builds its machine_translator component.
+        if ( Transleti_Mode::detector()->is_translatepress() ) {
+            add_filter( 'trp_machine_translation_engines', [ $this, 'trp_add_engine' ] );
+            add_filter( 'trp_automatic_translation_engines_classes', [ $this, 'trp_register_engine_class' ], 5 );
+        }
 
         add_filter( 'plugin_action_links_' . TRANSLETI_PLUGIN_BASENAME, function ( $links ) {
             $settings_link = '<a href="' . admin_url( 'admin.php?page=transleti-translator' ) . '">' . __( 'Settings', 'transleti-translator' ) . '</a>';
@@ -322,6 +400,48 @@ class Transleti_Core {
      * @param array $types Post-type objects keyed by name.
      * @return array
      */
+    /**
+     * Add Transleti to TranslatePress's automatic-translation engine dropdown
+     * (TranslatePress → Settings → Automatic Translation → Translation Engine).
+     *
+     * @param array $engines
+     * @return array
+     */
+    public function trp_add_engine( $engines ) {
+        if ( ! is_array( $engines ) ) {
+            return $engines;
+        }
+        $engines[] = [
+            'value' => 'libretranslate',
+            'label' => 'TransLeti',
+        ];
+        return $engines;
+    }
+
+    /**
+     * Map the 'libretranslate' engine slug to our TRP_Machine_Translator subclass.
+     * When it is the selected engine we put it first, because TranslatePress reads
+     * the head of this list when resolving the active engine class.
+     *
+     * @param array $classes
+     * @return array
+     */
+    public function trp_register_engine_class( $classes ) {
+        if ( ! is_array( $classes ) ) {
+            return $classes;
+        }
+        $settings = get_option( 'trp_machine_translation_settings', [] );
+        $selected = is_array( $settings ) && isset( $settings['translation-engine'] )
+            ? $settings['translation-engine']
+            : '';
+
+        if ( 'libretranslate' === $selected ) {
+            return [ 'libretranslate' => 'Transleti_LibreTranslate_Translator' ] + $classes;
+        }
+        $classes['libretranslate'] = 'Transleti_LibreTranslate_Translator';
+        return $classes;
+    }
+
     public function ensure_translatable_cpts( $types ) {
         if ( ! is_array( $types ) ) {
             return $types;

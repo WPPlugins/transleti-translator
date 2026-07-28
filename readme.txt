@@ -1,10 +1,10 @@
 === Transleti Translator – Multilingual & Automatic Translation ===
 Contributors: transleti, grupobouso
-Tags: translation, multilingual, automatic-translation, woocommerce, wpml
+Tags: translation, multilingual, translatepress, woocommerce, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.38
+Stable tag: 1.9.39
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -32,8 +32,8 @@ Transleti Translator handles posts, pages, custom post types, WooCommerce produc
 * **Parallel translation** (API mode) — requests fan out to every target language simultaneously. A site with 10 languages translates in roughly the same time as a site with 1.
 * **Built on open source** — the plugin itself is GPL, fully auditable, no proprietary lock-in.
 * **Theme &amp; builder-agnostic** — works out of the box with Elementor, Divi, Gutenberg, classic editor, GeneratePress and any standards-compliant theme.
-* **WooCommerce ready** — translates product titles, descriptions, attributes and variations (with WooCommerce Multilingual & Multicurrency when running in WPML Connector Mode).
-* **WPML Connector Mode** — already using WPML? Keep WPML in charge of your languages, URLs, switcher and stored translations, and let Transleti act purely as the automatic translation engine behind it. Detected and enabled automatically; no double language switching or duplicate URLs.
+* **WooCommerce ready** — translates product titles, descriptions, attributes and variations. Also supported in Connector Mode (with WooCommerce Multilingual & Multicurrency when running behind WPML).
+* **Connector Mode for WPML and TranslatePress** — already using one of them? Keep it in charge of your languages, URLs, switcher and stored translations, and let Transleti act purely as the automatic translation engine behind it. Detected and enabled automatically; no double language switching or duplicate URLs. (Polylang support is coming soon.)
 
 = Key features =
 
@@ -105,9 +105,13 @@ Yes. Translation requests for every target language are fanned out in parallel, 
 
 Yes. Product titles, descriptions, short descriptions, attributes and variations are all translated automatically. When you run in WPML Connector Mode, install the free **WooCommerce Multilingual & Multicurrency (WCML)** add-on so WPML registers products, categories and tags as translatable — the plugin then feeds those translations automatically, and each shop only shows the products for the language being viewed.
 
-= I already use WPML. Can I use Transleti just as the translation engine? =
+= I already use WPML or TranslatePress. Can I use Transleti just as the translation engine? =
 
-Yes. When WPML (SitePress) is active, Transleti automatically switches to **Connector Mode**: WPML stays in charge of your languages, URLs, language switcher and stored translations, and Transleti works purely as the machine-translation engine behind it — no duplicate switchers or URLs. It translates your posts, pages, custom post types, WooCommerce products (with WCML), taxonomy terms, menus, slugs, SEO meta and interface strings into every WPML language you have set up. You can force plain Standalone mode from the Connector tab if you prefer Transleti to manage languages itself. TranslatePress and Polylang support is coming soon.
+Yes. When WPML or TranslatePress is active, Transleti automatically switches to **Connector Mode**: your multilingual plugin stays in charge of languages, URLs, the language switcher and the stored translations, and Transleti works purely as the machine-translation engine behind it — no duplicate switchers or URLs. You can force plain Standalone mode from the Connector tab if you prefer Transleti to manage languages itself. Polylang support is coming soon.
+
+**With WPML** it translates your posts, pages, custom post types, WooCommerce products (with WooCommerce Multilingual & Multicurrency), taxonomy terms, menus, slugs, SEO meta and interface strings into every language you have set up.
+
+**With TranslatePress** Transleti is added to its list of automatic translation engines, and it also translates your pages in the background instead of waiting for someone to visit each one in each language — so the site translates itself, including WooCommerce shops.
 
 = Does it support Elementor, Divi, Gutenberg and the classic editor? =
 
@@ -153,6 +157,17 @@ No personal data of site visitors is sent to the service. Only the text content 
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
 
 == Changelog ==
+
+= 1.9.39 =
+* New: **TranslatePress Connector Mode.** Already using TranslatePress? Keep it in charge of your languages, URLs and stored translations, and let Transleti work as its automatic translation engine. Transleti appears as a translation engine inside TranslatePress and, on top of that, translates your pages in the background instead of waiting for a visitor to open each one — so your site gets translated on its own. Detected and enabled automatically; you can force plain Standalone mode from the Connector tab. WooCommerce shops are supported.
+* New: the "translation in progress" page now also covers your blog index and category, tag and author archives, so visitors and search engines never land on a listing that is still in the source language.
+* Fix: pages that could never leave the "translation in progress" state. Several checks were waiting for text that can never be translated — SEO templates such as `%%title%% %%sep%% %%sitename%%`, leftover settings from an SEO plugin that is no longer active, and strings the translation layer never records. Those no longer hold a page back, while the SEO title and description are still required before a page goes live.
+* Fix: a page or product published after the plugin had already scanned your site could stay untranslated indefinitely, and the progress bar showed 100% because it only counted the pages it knew about. New content is now picked up immediately.
+* Fix: the browser tab title is now checked before a page is published in a new language, so pages no longer appear with the title still in the source language.
+* Fix: submitting a form on a translated page could hit the "translation in progress" screen instead of being processed.
+* Fix: several items were retried forever when their translation could not change (brand names, words that are identical in the target language, URL slugs that WordPress cannot reuse). They are now accepted after a few attempts, which also stops the wasted translation requests they caused.
+* Fix: switching between WPML and TranslatePress now leaves no background task behind from the previous plugin, in either direction.
+* Fix: premium home translation no longer re-runs when you simply publish a post. Titles listed on the home page (for example a "latest posts" block) are no longer treated as home content, and there is now a monthly cap as a safeguard.
 
 = 1.9.38 =
 * New: **WPML Connector Mode.** If WPML is active, the plugin now detects it and works as WPML's automatic translation engine instead of managing languages itself. WPML keeps full control of your languages, URLs, switcher and stored translations, so there is no conflict, no duplicate switcher and no duplicate URLs. It translates posts, pages, custom post types, taxonomy terms, menus, slugs, SEO meta and interface strings into every WPML language. Enabled automatically; you can force plain Standalone mode from the new Connector tab. Sites without WPML are unaffected and keep running exactly as before.

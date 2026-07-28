@@ -220,6 +220,18 @@ class Transleti_Premium_Worker {
         } ) );
         sort( $unique );
 
+        // Drop text that belongs to OTHER content, not to the home's own copy —
+        // typically the titles in a "latest posts"/product block. Two reasons:
+        //   * cost: those posts are already translated for free by the normal
+        //     engine, so paying premium for them is paying twice;
+        //   * churn: they change every time the site publishes, which changed the
+        //     hash below and fired a brand-new paid batch even though the real
+        //     home copy (hero, sections, menu, SEO) had not changed at all.
+        // is_volatile() does not catch them: a post title is perfectly ordinary
+        // text. Removing them BEFORE hashing makes the throttle track only the
+        // stable home copy.
+        $unique = $this->strip_listed_content_titles( $unique );
+
         // Safety cap against pathological, highly-dynamic home pages.
         if ( count( $unique ) > self::MAX_HOME_STRINGS ) {
             $unique = array_slice( $unique, 0, self::MAX_HOME_STRINGS );
@@ -233,10 +245,103 @@ class Transleti_Premium_Worker {
             return;
         }
 
+        // Last-resort spend guard: however much a home is edited, never exceed a
+        // handful of paid batches per site per month.
+        if ( ! $this->consume_monthly_batch_allowance() ) {
+            return;
+        }
+
         foreach ( $unique as $s ) {
             $this->enqueue_string( 'dictionary', $s );
         }
         update_option( 'transleti_premium_home_hash', $hash, false );
+    }
+
+    /**
+     * Remove strings that are the title of some other published post/product.
+     *
+     * Those come from listing blocks on the home ("latest posts", featured
+     * products…). They are translated for free with the rest of that post, and
+     * they change whenever the site publishes — which is what made the premium
+     * throttle fire again and again. Only the home's own copy should drive it.
+     *
+     * One query for the whole set (no per-string lookups), result cached briefly
+     * because the home capture can run several times while a page is rendered.
+     *
+     * @param string[] $strings
+     * @return string[]
+     */
+    private function strip_listed_content_titles( array $strings ): array {
+        if ( empty( $strings ) ) {
+            return $strings;
+        }
+
+        global $wpdb;
+
+        $cache_key = 'transleti_premium_titles_' . md5( implode( "\x1f", $strings ) );
+        $titles    = get_transient( $cache_key );
+
+        if ( ! is_array( $titles ) ) {
+            $placeholders = implode( ',', array_fill( 0, count( $strings ), '%s' ) );
+            // $placeholders is a generated list of %s tokens (one per string) and every
+            // value is bound through $wpdb->prepare below — the interpolation carries no
+            // data. Direct query + no cache: this runs inside a capture that is already
+            // throttled by a content hash and cached in a transient right after.
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $titles = $wpdb->get_col( $wpdb->prepare(
+                "SELECT DISTINCT post_title
+                   FROM {$wpdb->posts}
+                  WHERE post_status = 'publish'
+                    AND post_type NOT IN ('page', 'attachment', 'revision', 'nav_menu_item')
+                    AND post_title IN ({$placeholders})",
+                $strings
+            ) );
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $titles = is_array( $titles ) ? $titles : [];
+            set_transient( $cache_key, $titles, 5 * MINUTE_IN_SECONDS );
+        }
+
+        if ( empty( $titles ) ) {
+            return $strings;
+        }
+
+        $drop = array_flip( $titles );
+        return array_values( array_filter( $strings, static function ( $s ) use ( $drop ) {
+            return ! isset( $drop[ $s ] );
+        } ) );
+    }
+
+    /**
+     * Spend guard: allow only a few paid home batches per site per calendar month.
+     *
+     * The string-set hash already stops repeat batches for unchanged content, but
+     * a site whose home is genuinely edited over and over would still bill each
+     * time. Returns false when the allowance is used up (the capture is skipped and
+     * the hash is NOT stored, so the same content is retried next month).
+     */
+    private function consume_monthly_batch_allowance(): bool {
+        $option = 'transleti_premium_home_batches';
+        $month  = gmdate( 'Y-m' );
+        $state  = get_option( $option, [] );
+
+        if ( ! is_array( $state ) || ( $state['month'] ?? '' ) !== $month ) {
+            $state = [ 'month' => $month, 'count' => 0 ];
+        }
+
+        /**
+         * Filter: how many premium home batches a site may spend per month.
+         *
+         * @param int $max Default 6.
+         */
+        $max = (int) apply_filters( 'transleti_premium_home_batches_per_month', 6 );
+
+        if ( (int) $state['count'] >= $max ) {
+            return false;
+        }
+
+        $state['count'] = (int) $state['count'] + 1;
+        update_option( $option, $state, false );
+        return true;
     }
 
     /**

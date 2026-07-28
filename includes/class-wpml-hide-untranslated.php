@@ -48,7 +48,11 @@ class Transleti_WPML_Hide_Untranslated {
      */
     public function maybe_show_translation_pending_page() {
         if (is_admin()) return;
-        if (!is_singular()) return;
+
+        // Protected contexts: single post/page/product AND the blog listing and
+        // archives (previously skipped — only is_singular() was allowed).
+        $is_listing = (is_home() || is_archive() || is_post_type_archive()) && !is_singular();
+        if (!is_singular() && !$is_listing) return;
         if (php_sapi_name() === 'cli' || defined('WP_CLI')) return;
         if (defined('DOING_AJAX') && DOING_AJAX) return;
         if (defined('DOING_CRON') && DOING_CRON) return;
@@ -66,6 +70,21 @@ class Transleti_WPML_Hide_Untranslated {
         $default_lang = apply_filters('wpml_default_language', null);
 
         if (!$current_lang || !$default_lang || $current_lang === $default_lang) return;
+
+        // Blog listing / archives: no single post to inspect, so gate on the
+        // language itself — hold it until at least one post has actually been
+        // translated into it. Without this the blog index and category/tag/author
+        // archives were served fully in the source language (they are not
+        // is_singular(), so they never reached this gate), which is the first page
+        // many visitors and crawlers land on. Mirrors the Standalone gate.
+        if ($is_listing) {
+            if ($this->language_has_translated_posts($current_lang)) {
+                return;
+            }
+            transleti_log(sprintf('[Transleti-WPML-503] blocked listing lang=%s', $current_lang));
+            $this->render_pending_page(null, $current_lang, $default_lang);
+            exit;
+        }
 
         global $post;
         if (!$post) return;
@@ -114,6 +133,53 @@ class Transleti_WPML_Hide_Untranslated {
         // Show the 503 pending page
         $this->render_pending_page($post, $current_lang, $default_lang);
         exit;
+    }
+
+    /**
+     * Has anything actually been translated into this language yet?
+     *
+     * Readiness signal for the blog listing and archives, where there is no
+     * single post to inspect: at least one post carries the _transleti_translated
+     * marker in this language. Cached 60s so archive hits stay cheap.
+     *
+     * @param string $lang WPML language code.
+     * @return bool
+     */
+    private function language_has_translated_posts($lang) {
+        $key    = 'transleti_wpml_lang_ready_' . sanitize_key($lang);
+        $cached = get_transient($key);
+        if ($cached !== false) {
+            return $cached === 'yes';
+        }
+
+        global $wpdb;
+
+        // WPML freshly installed (or its tables wiped): nothing to check against.
+        // Return "ready" so a site mid-setup is never held at a 503 by us — WPML
+        // itself is not serving translations yet either.
+        // $icl is the WP table prefix plus a fixed WPML table name — no user input,
+        // and a table name cannot be a prepared placeholder.
+        // phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $icl = $wpdb->prefix . 'icl_translations';
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $icl)) !== $icl) {
+            return true;
+        }
+
+        $count = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*)
+               FROM {$icl} t
+               JOIN {$wpdb->postmeta} pm ON pm.post_id = t.element_id AND pm.meta_key = '_transleti_translated'
+               JOIN {$wpdb->posts} p ON p.ID = t.element_id AND p.post_status = 'publish'
+              WHERE t.language_code = %s AND t.element_type LIKE %s
+              LIMIT 1",
+            $lang,
+            'post_%'
+        ));
+        // phpcs:enable PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        $ready = $count > 0;
+        set_transient($key, $ready ? 'yes' : 'no', MINUTE_IN_SECONDS);
+        return $ready;
     }
 
     /**

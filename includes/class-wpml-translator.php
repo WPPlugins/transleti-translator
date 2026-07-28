@@ -81,6 +81,14 @@ class Transleti_WPML_Translator {
     const POST_ATTEMPTS_META_PREFIX = '_transleti_post_attempts_';
 
     /**
+     * Meta on a TRANSLATED post: its slug is final for the current source slug
+     * (translating it yields the same slug, e.g. a brand name or a word that does
+     * not change). Stops get_untranslated_slugs() from re-picking it every run.
+     * Value is md5() of the source slug, so a rename re-opens it.
+     */
+    const SLUG_FINAL_META = '_transleti_slug_final';
+
+    /**
      * Meta key that records failed translate_post() attempts for one target.
      *
      * @param string $target_locale WP locale, e.g. 'es_ES'.
@@ -1339,7 +1347,12 @@ class Transleti_WPML_Translator {
         // (it removes the -2 suffix that WPML auto-generates)
         $translated_post = get_post($translated_id);
         if ($new_slug === $translated_post->post_name) {
-            // Already correct
+            // Already correct — and mark it so, otherwise get_untranslated_slugs()
+            // keeps matching this post (its slug still equals the original's, which
+            // is exactly what that query looks for) and the batch re-translates the
+            // same slugs on EVERY cron run, forever, burning one engine call each.
+            // Keyed to the source slug so renaming the original re-opens it.
+            update_post_meta($translated_id, self::SLUG_FINAL_META, md5($original->post_name));
             return false;
         }
 
@@ -1348,6 +1361,22 @@ class Transleti_WPML_Translator {
             'ID'        => $translated_id,
             'post_name' => $new_slug,
         ));
+
+        // WordPress enforces unique slugs per post type, so if the translated slug
+        // collides (typically with the source post — "linkedin" already taken) it
+        // silently stores "linkedin-2". The discovery query treats a "-N" slug as
+        // untranslated, so without this the same post is retried on every run,
+        // forever. Accept what WordPress actually stored: if it is not what we
+        // asked for, this is as good as it gets, so mark it final.
+        clean_post_cache($translated_id);
+        $stored = get_post_field('post_name', $translated_id);
+        if ($stored !== $new_slug) {
+            update_post_meta($translated_id, self::SLUG_FINAL_META, md5($original->post_name));
+            transleti_log(sprintf(
+                '[Transleti-WPML] Slug collision for #%d: wanted "%s", WordPress kept "%s" — marked final',
+                $translated_id, $new_slug, $stored
+            ));
+        }
 
         return $new_slug;
     }
@@ -1389,15 +1418,20 @@ class Transleti_WPML_Translator {
              INNER JOIN {$wpdb->posts} p_trans
                 ON p_trans.ID = t_trans.element_id
                 AND p_trans.post_status = 'publish'
+             LEFT JOIN {$wpdb->postmeta} pm_final
+                ON pm_final.post_id = p_trans.ID
+                AND pm_final.meta_key = %s
              WHERE t_orig.language_code = %s
                AND t_orig.element_type LIKE %s
                AND (
                    p_trans.post_name = p_orig.post_name
                    OR p_trans.post_name REGEXP CONCAT('^', p_orig.post_name, '-[0-9]+$')
                )
+               AND NOT ( pm_final.meta_value IS NOT NULL AND pm_final.meta_value = MD5(p_orig.post_name) )
              ORDER BY p_orig.ID ASC
              LIMIT %d",
             $wpml_target,
+            self::SLUG_FINAL_META,
             $source_lang,
             $wpdb->esc_like("post_") . "%",
             $limit
