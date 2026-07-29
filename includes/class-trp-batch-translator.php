@@ -1427,7 +1427,10 @@ class Transleti_TRP_Batch_Translator {
         foreach ($words as $word) {
             if (empty($word)) continue;
             if (strpos($text, $word) !== false) {
-                $placeholder = 'DNTPH' . $idx;
+                // Numeric token: letter tokens are rewritten by the low-resource
+                // models (vi/th/ur turn "DNTPH0" into "DNPH0", "FEPH0"...) and the
+                // word can then never be restored. See dnt_placeholder().
+                $placeholder = Transleti_Machine_Translator::dnt_placeholder($idx, $text, $map);
                 $map[$placeholder] = $word;
                 $text = str_replace($word, $placeholder, $text);
                 $idx++;

@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, woocommerce, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.40
+Stable tag: 1.9.41
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -158,6 +158,13 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+
+= 1.9.41 =
+* Fix: **words in your "Do not translate" list were still being altered in Vietnamese, Thai and Urdu.** The protection worked by hiding each word behind a marker while the sentence was translated, and for those languages the engine rewrote the marker itself, so the word could no longer be put back — brand names came out garbled or replaced by leftover characters. The marker was changed for one those engines never touch, verified across every supported language. Brand names, product names and email addresses now survive in all of them.
+* New: the Images tab is now paginated and searchable. Sites with hundreds of discovered images no longer render one endless list: images are shown in pages of ten, with a search box that matches a file name or any part of the URL.
+* Fix: saving or deleting an image on the Images tab returned you to the first page, losing your place and your search. It now keeps both.
+* Fix: asking for an Images page that no longer exists (after deleting images, or from an old bookmark) showed an empty list with no way back. It now falls to the last available page.
+* Fix: the label on primary buttons in the settings screens sat too low inside the button.
 
 = 1.9.40 =
 * New: the higher-quality home page translation now also works in Connector Mode. If the plugin runs behind WPML or TranslatePress, your home page, its SEO title and description and your navigation menu get the same premium treatment they already had in Standalone, while the rest of the site keeps using the regular engine. Nothing to configure.

@@ -361,6 +361,83 @@ class Transleti_Image_Translation {
         return $grouped;
     }
 
+    /**
+     * One page of discovered images, optionally filtered by URL or file name.
+     *
+     * get_all_grouped() loads every row and every language at once, which is
+     * fine for a handful of images and unusable once a site has hundreds: the
+     * admin page would build thousands of inputs and scroll forever. This reads
+     * only the images on the requested page.
+     *
+     * The search matches anywhere in the original URL, so both a file name
+     * ("logo") and a path fragment ("/2026/07/") find what the user means.
+     *
+     * @param string $search   Free text; empty for no filter.
+     * @param int    $page     1-based page number.
+     * @param int    $per_page Images per page.
+     * @return array{rows: array, total: int}
+     */
+    public function get_grouped_page( string $search = '', int $page = 1, int $per_page = 10 ): array {
+        global $wpdb;
+
+        $table    = self::table_name();
+        $page     = max( 1, $page );
+        $per_page = max( 1, $per_page );
+        $offset   = ( $page - 1 ) * $per_page;
+        $search   = trim( $search );
+
+        // Table name comes from self::table_name(); every value is bound below.
+        // UnfinishedPrepare: the %s placeholders for the IN () list are built from
+        // the number of URLs on the page, so the sniff sees a variable where it
+        // expects literal placeholders in the query string.
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        if ( '' !== $search ) {
+            $like  = '%' . $wpdb->esc_like( $search ) . '%';
+            $total = (int) $wpdb->get_var( $wpdb->prepare(
+                "SELECT COUNT(DISTINCT original_url) FROM `{$table}` WHERE original_url LIKE %s",
+                $like
+            ) );
+            $urls = $wpdb->get_col( $wpdb->prepare(
+                "SELECT DISTINCT original_url FROM `{$table}` WHERE original_url LIKE %s
+                  ORDER BY original_url ASC LIMIT %d OFFSET %d",
+                $like,
+                $per_page,
+                $offset
+            ) );
+        } else {
+            $total = (int) $wpdb->get_var( "SELECT COUNT(DISTINCT original_url) FROM `{$table}`" );
+            $urls  = $wpdb->get_col( $wpdb->prepare(
+                "SELECT DISTINCT original_url FROM `{$table}`
+                  ORDER BY original_url ASC LIMIT %d OFFSET %d",
+                $per_page,
+                $offset
+            ) );
+        }
+
+        $grouped = [];
+        if ( ! empty( $urls ) ) {
+            $ph   = implode( ',', array_fill( 0, count( $urls ), '%s' ) );
+            $rows = $wpdb->get_results( $wpdb->prepare(
+                "SELECT id, original_url, lang, translated_url FROM `{$table}`
+                  WHERE original_url IN ({$ph}) ORDER BY original_url ASC, lang ASC",
+                $urls
+            ) );
+            // Seed in page order so the table keeps the ORDER BY above.
+            foreach ( $urls as $u ) {
+                $grouped[ (string) $u ] = [ 'original' => (string) $u, 'translations' => [] ];
+            }
+            foreach ( (array) $rows as $r ) {
+                $grouped[ (string) $r->original_url ]['translations'][ (string) $r->lang ] = [
+                    'id'             => (int) $r->id,
+                    'translated_url' => (string) $r->translated_url,
+                ];
+            }
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        return [ 'rows' => $grouped, 'total' => $total ];
+    }
+
     public function count_total(): int {
         global $wpdb;
         $table = self::table_name();
@@ -402,6 +479,28 @@ class Transleti_Image_Translation {
      * Bulk-save handler for the Images tab. Each row in the form posts
      * transleti_img[<original_url>][<lang>] = <translated_url>.
      */
+    /**
+     * Search term and page number the admin was on, so saving or deleting an
+     * image returns to the same spot in the list instead of jumping back to
+     * page one — which is unusable when you are working through hundreds.
+     *
+     * @return array<string,string>
+     */
+    private static function listing_state(): array {
+        $out = [];
+        // Read-only navigation state; the surrounding handlers already verify
+        // the nonce and capability for the action itself.
+        // phpcs:disable WordPress.Security.NonceVerification.Missing
+        if ( ! empty( $_POST['transleti_s'] ) ) {
+            $out['transleti_s'] = sanitize_text_field( wp_unslash( $_POST['transleti_s'] ) );
+        }
+        if ( ! empty( $_POST['transleti_paged'] ) ) {
+            $out['transleti_paged'] = (string) max( 1, (int) $_POST['transleti_paged'] );
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+        return $out;
+    }
+
     public static function handle_save(): void {
         if ( ! current_user_can( 'manage_options' ) ) {
             wp_die( esc_html__( 'Unauthorized.', 'transleti-translator' ) );
@@ -435,7 +534,10 @@ class Transleti_Image_Translation {
         }
 
         $redirect = add_query_arg(
-            [ 'page' => 'transleti-translator', 'tab' => 'images', 'transleti_msg' => 'saved' ],
+            array_merge(
+                [ 'page' => 'transleti-translator', 'tab' => 'images', 'transleti_msg' => 'saved' ],
+                self::listing_state()
+            ),
             admin_url( 'admin.php' )
         );
         wp_safe_redirect( $redirect );
@@ -454,7 +556,10 @@ class Transleti_Image_Translation {
         }
 
         $redirect = add_query_arg(
-            [ 'page' => 'transleti-translator', 'tab' => 'images', 'transleti_msg' => 'deleted' ],
+            array_merge(
+                [ 'page' => 'transleti-translator', 'tab' => 'images', 'transleti_msg' => 'deleted' ],
+                self::listing_state()
+            ),
             admin_url( 'admin.php' )
         );
         wp_safe_redirect( $redirect );

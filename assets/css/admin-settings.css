@@ -466,6 +466,23 @@ body .wrap.transleti-settings-wrap,
     height: auto !important;
     line-height: 1.5 !important;
     transition: all var(--transleti-transition) !important;
+    /* Centre the contents instead of relying on the line box. Buttons that hold
+       a dashicon next to their label were sitting low: the icon is 20px tall and
+       taller than the 1.5 line box, so it stretched the line and dragged the
+       text baseline down with it. Aligning as a flex row centres icon and label
+       together, whatever the icon's size. */
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 4px;
+}
+/* Icons inside those buttons no longer need a vertical nudge, and their own
+   line-height would re-introduce the same offset. */
+.transleti-settings-wrap .button .dashicons,
+.transleti-settings-wrap .button .dashicons-before::before {
+    line-height: 1 !important;
+    vertical-align: middle !important;
+    margin: 0 !important;
 }
 .transleti-settings-wrap .button-primary {
     background: #2271b1 !important;

@@ -12,6 +12,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 // caching-friendly WordPress API fits. The SQL-injection sniffs stay ON (they are
 // only disabled around the two interpolated-table queries below and re-enabled
 // right after); only the "direct query / no caching" notices are silenced here.
+// Every $_GET read in this file is read-only navigation state — which tab is
+// open, which page of a list, a search term, and the one-shot notice flag echoed
+// after a redirect. None of it changes anything, so none of it needs a nonce;
+// the handlers that DO change state live in admin-post callbacks and verify
+// their own nonce and capability there. Declared for the whole file because
+// per-line ignores are not honoured by the plugin-review scanner.
+// phpcs:disable WordPress.Security.NonceVerification.Recommended
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -54,7 +61,25 @@ class Transleti_Settings {
 
         $core      = Transleti_Core::get_instance();
         $languages = $core->get_component( 'languages' );
-        $images    = Transleti_Image_Translation::get_instance()->get_all_grouped();
+
+        // Listing controls: search term and page number (see the file-level note
+        // on read-only $_GET state).
+        $search = isset( $_GET['transleti_s'] ) ? sanitize_text_field( wp_unslash( $_GET['transleti_s'] ) ) : '';
+        $paged  = isset( $_GET['transleti_paged'] ) ? max( 1, (int) $_GET['transleti_paged'] ) : 1;
+
+        $per_page = (int) apply_filters( 'transleti_images_per_page', 10 );
+        $page_data = Transleti_Image_Translation::get_instance()->get_grouped_page( $search, $paged, $per_page );
+        $images      = $page_data['rows'];
+        $total_images = (int) $page_data['total'];
+        $total_pages  = (int) ceil( $total_images / max( 1, $per_page ) );
+
+        // Asking for a page past the end (after deleting, or a stale bookmark)
+        // would show an empty list with no way back, so fall to the last page.
+        if ( $paged > $total_pages && $total_pages > 0 ) {
+            $paged     = $total_pages;
+            $page_data = Transleti_Image_Translation::get_instance()->get_grouped_page( $search, $paged, $per_page );
+            $images    = $page_data['rows'];
+        }
 
         $default_lang = (string) ( $this->settings['default_language'] ?? '' );
         $target_langs = array_values( array_filter(
@@ -90,13 +115,60 @@ class Transleti_Settings {
             <?php return; ?>
         <?php endif; ?>
 
-        <?php if ( empty( $images ) ) : ?>
+        <?php if ( 0 === $total_images && '' === $search ) : ?>
             <p><em><?php esc_html_e( 'No images discovered yet. Browse a translated page on the front-end and the images on it will appear here.', 'transleti-translator' ); ?></em></p>
+            <?php return; ?>
+        <?php endif; ?>
+
+        <?php
+        // Base URL for the search form and the pagination links: keeps the user
+        // on this tab and drops the one-off "saved/deleted" notice flag.
+        $base_args = [ 'page' => $this->page_slug, 'tab' => 'images' ];
+        ?>
+        <form method="get" class="transleti-images-search">
+            <input type="hidden" name="page" value="<?php echo esc_attr( $this->page_slug ); ?>" />
+            <input type="hidden" name="tab" value="images" />
+            <label class="screen-reader-text" for="transleti-images-search-input"><?php esc_html_e( 'Search images', 'transleti-translator' ); ?></label>
+            <input type="search" id="transleti-images-search-input" name="transleti_s"
+                   value="<?php echo esc_attr( $search ); ?>"
+                   placeholder="<?php esc_attr_e( 'Search by file name or URL…', 'transleti-translator' ); ?>"
+                   style="min-width:280px;" />
+            <button type="submit" class="button"><?php esc_html_e( 'Search', 'transleti-translator' ); ?></button>
+            <?php if ( '' !== $search ) : ?>
+                <a class="button-link" href="<?php echo esc_url( add_query_arg( $base_args, admin_url( 'admin.php' ) ) ); ?>">
+                    <?php esc_html_e( 'Clear', 'transleti-translator' ); ?>
+                </a>
+            <?php endif; ?>
+            <span style="margin-left:10px;color:#666;">
+                <?php
+                if ( '' !== $search ) {
+                    printf(
+                        /* translators: 1: number of matching images, 2: search term */
+                        esc_html( _n( '%1$s image matching "%2$s"', '%1$s images matching "%2$s"', $total_images, 'transleti-translator' ) ),
+                        esc_html( number_format_i18n( $total_images ) ),
+                        esc_html( $search )
+                    );
+                } else {
+                    printf(
+                        /* translators: %s: total number of discovered images */
+                        esc_html( _n( '%s image discovered', '%s images discovered', $total_images, 'transleti-translator' ) ),
+                        esc_html( number_format_i18n( $total_images ) )
+                    );
+                }
+                ?>
+            </span>
+        </form>
+
+        <?php if ( empty( $images ) ) : ?>
+            <p><em><?php esc_html_e( 'No images match your search.', 'transleti-translator' ); ?></em></p>
             <?php return; ?>
         <?php endif; ?>
 
         <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" id="transleti-images-form">
             <input type="hidden" name="action" value="transleti_save_image_translations" />
+            <?php /* Return to the same page and search after saving. */ ?>
+            <input type="hidden" name="transleti_s" value="<?php echo esc_attr( $search ); ?>" />
+            <input type="hidden" name="transleti_paged" value="<?php echo esc_attr( (string) $paged ); ?>" />
             <?php wp_nonce_field( 'transleti_save_image_translations' ); ?>
 
             <?php $names_map = $languages ? (array) $languages->get_language_names( $target_langs, 'native_name' ) : []; ?>
@@ -138,14 +210,52 @@ class Transleti_Settings {
                 <button type="submit" class="button button-primary">
                     <?php esc_html_e( 'Save image translations', 'transleti-translator' ); ?>
                 </button>
+                <?php if ( $total_pages > 1 ) : ?>
+                    <span style="margin-left:10px;color:#666;font-style:italic;">
+                        <?php esc_html_e( 'Saves the images on this page. Other pages keep their own settings.', 'transleti-translator' ); ?>
+                    </span>
+                <?php endif; ?>
             </p>
         </form>
+
+        <?php if ( $total_pages > 1 ) : ?>
+            <div class="tablenav"><div class="tablenav-pages" style="float:none;text-align:center;margin:8px 0 4px;">
+                <?php
+                $links = paginate_links( [
+                    'base'      => add_query_arg(
+                        array_merge( $base_args, [ 'transleti_s' => $search, 'transleti_paged' => '%#%' ] ),
+                        admin_url( 'admin.php' )
+                    ),
+                    'format'    => '',
+                    'current'   => $paged,
+                    'total'     => $total_pages,
+                    'prev_text' => '&laquo;',
+                    'next_text' => '&raquo;',
+                    'type'      => 'plain',
+                ] );
+                // paginate_links() returns markup restricted to anchors and spans.
+                echo wp_kses_post( (string) $links );
+                ?>
+                <p style="margin:6px 0 0;color:#666;">
+                    <?php
+                    printf(
+                        /* translators: 1: current page number, 2: total number of pages */
+                        esc_html__( 'Page %1$s of %2$s', 'transleti-translator' ),
+                        esc_html( number_format_i18n( $paged ) ),
+                        esc_html( number_format_i18n( $total_pages ) )
+                    );
+                    ?>
+                </p>
+            </div></div>
+        <?php endif; ?>
 
         <?php /* Per-row delete forms (kept outside the main form to avoid nested forms). */ ?>
         <?php foreach ( $images as $url => $_row ) : ?>
             <form method="post" id="transleti-image-delete-<?php echo esc_attr( md5( $url ) ); ?>" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:none;">
                 <input type="hidden" name="action" value="transleti_delete_image_translation" />
                 <input type="hidden" name="original_url" value="<?php echo esc_attr( $url ); ?>" />
+                <input type="hidden" name="transleti_s" value="<?php echo esc_attr( $search ); ?>" />
+                <input type="hidden" name="transleti_paged" value="<?php echo esc_attr( (string) $paged ); ?>" />
                 <?php wp_nonce_field( 'transleti_delete_image_translation' ); ?>
             </form>
         <?php endforeach; ?>
@@ -2386,7 +2496,7 @@ class Transleti_Settings {
                 <?php endforeach; ?>
             </select>
             <button type="button" class="button button-primary" id="transleti-add-language-btn">
-                <span class="dashicons dashicons-plus-alt2" style="margin-right: 4px; vertical-align: -4px;"></span>
+                <span class="dashicons dashicons-plus-alt2"></span>
                 <?php esc_html_e( 'Add Language', 'transleti-translator' ); ?>
             </button>
         </div>
@@ -2443,7 +2553,7 @@ class Transleti_Settings {
                 <td>
                     <div class="transleti-test-row">
                         <button type="button" class="button" id="transleti-test-connection">
-                            <span class="dashicons dashicons-cloud" style="margin-right: 4px; vertical-align: -4px;"></span>
+                            <span class="dashicons dashicons-cloud"></span>
                             <?php esc_html_e( 'Test Connection', 'transleti-translator' ); ?>
                         </button>
                         <span id="transleti-test-result"></span>
