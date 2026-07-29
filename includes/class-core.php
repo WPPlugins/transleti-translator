@@ -194,7 +194,6 @@ class Transleti_Core {
         $this->components['batch_translator']   = new Transleti_Batch_Translator( $this->settings );
         $this->components['premium_worker']     = new Transleti_Premium_Worker( $this->settings );
         $this->components['user_roles']         = new Transleti_User_Roles( $this->settings );
-        $this->components['trial_purge']        = new Transleti_Trial_Purge( $this->settings );
 
         if ( is_admin() && ! wp_doing_ajax() ) {
             // Admin page only
@@ -268,9 +267,21 @@ class Transleti_Core {
     private function init_connector_components(): void {
         $this->cleanup_inactive_mode_crons();
 
+        // Connector mode needs the schema migrations too: the premium queue table
+        // (and its columns) lives on both sides. Without this, a site that has only
+        // ever run in connector mode would never get the table created.
+        $this->maybe_run_db_migrations();
+
         $this->components['languages']  = new Transleti_Languages();
         $this->components['settings']   = new Transleti_Settings( $this->settings );
         $this->components['user_roles'] = new Transleti_User_Roles( $this->settings );
+
+        // Premium home translation, same as Standalone. It captures the home +
+        // menu, submits to the gateway and keeps the finished text on its queue;
+        // Transleti_Engine_Adapter then serves it to WPML / TranslatePress instead
+        // of calling LibreTranslate, so the home, its SEO and the menu get the
+        // higher-quality engine in every mode.
+        $this->components['premium_worker'] = new Transleti_Premium_Worker( $this->settings );
 
         // WPML connector adapter (Phase 2). These classes self-register their own
         // hooks (cron, save_post, AJAX, meta boxes, dashboard) in their
@@ -337,6 +348,25 @@ class Transleti_Core {
         // missing and the panel would show 0/0.
         if ( $settings ) {
             add_action( 'wp_ajax_transleti_connector_coverage', [ $settings, 'ajax_connector_coverage' ] );
+        }
+
+        // Premium rides on the ACTIVE connector's cron tick — the same tick that
+        // drives its batch translator, exactly as it rides on 'transleti_batch_translate'
+        // in Standalone. Only the active mode's constant is read, so the other
+        // connector's class is never pulled in by the autoloader.
+        $premium = $this->get_component( 'premium_worker' );
+        if ( $premium ) {
+            $cron_hook = Transleti_Mode::detector()->is_wpml()
+                ? Transleti_WPML_Batch_Translator::CRON_HOOK
+                : Transleti_TRP_Batch_Translator::CRON_HOOK;
+            // Priority 5, ahead of the connector's own translator (default 10).
+            // Both run on the same tick, and the order decides what the page shows:
+            // if the translator goes first, it renders the page with whatever was
+            // available BEFORE this tick's premium results were written, so a home
+            // whose premium had just arrived came out in the normal engine and only
+            // got fixed on the next tick. Writing the results first removes that
+            // one-tick flip-flop entirely.
+            add_action( $cron_hook, [ $premium, 'run' ], 5 );
         }
 
         // --- WPML-only hooks -------------------------------------------------
@@ -528,6 +558,7 @@ class Transleti_Core {
         Transleti_Activator::requeue_failed_translations();
         Transleti_Activator::create_premium_queue_table();
         Transleti_Activator::add_chunk_columns_to_premium_queue();
+        Transleti_Activator::add_translated_column_to_premium_queue();
         Transleti_Activator::dedupe_translation_tables();
         Transleti_Activator::purge_cross_language_pollution();
 
@@ -595,15 +626,6 @@ class Transleti_Core {
         // Weekly digest cron handler must be hooked in every request because
         // wp-cron fires during a frontend or CLI request, not in admin context.
         add_action( 'transleti_weekly_digest', [ $this->get_component( 'settings' ), 'send_weekly_digest' ] );
-
-        // Trial purge: empties translations if the free trial ends unpaid. Self-
-        // throttled (every few hours) and gated behind a permanent paid-once lock,
-        // so it is safe to evaluate on the batch tick and on admin page loads.
-        $trial_purge = $this->get_component( 'trial_purge' );
-        if ( $trial_purge ) {
-            add_action( 'transleti_batch_translate', [ $trial_purge, 'maybe_run' ] );
-            add_action( 'admin_init', [ $trial_purge, 'maybe_run' ] );
-        }
 
         // Lock the WPLANG option to Transleti's default_language so the site
         // locale stays stable for WooCommerce / SEO plugins. pre_option_WPLANG

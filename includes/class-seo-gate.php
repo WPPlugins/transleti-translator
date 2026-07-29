@@ -152,7 +152,7 @@ class Transleti_Seo_Gate {
                 $iso
             )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         $result = ! empty( $exists );
         wp_cache_set( $cache_key, $result ? '1' : '0', 'transleti', MINUTE_IN_SECONDS );

@@ -95,6 +95,7 @@ class Transleti_Activator {
             original longtext NOT NULL,
             orig_hash char(32) NOT NULL,
             domain varchar(190) NOT NULL DEFAULT '',
+            translated longtext NULL,
             status tinyint(2) NOT NULL DEFAULT 0,
             attempts tinyint(2) NOT NULL DEFAULT 0,
             batch_id varchar(64) DEFAULT NULL,
@@ -127,6 +128,30 @@ class Transleti_Activator {
         $cols = (array) $wpdb->get_col( "SHOW COLUMNS FROM `{$table}`" );
         if ( ! in_array( 'chunk_cid', $cols, true ) ) {
             $wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN chunk_cid varchar(64) DEFAULT NULL, ADD COLUMN chunk_pos smallint(5) DEFAULT NULL, ADD INDEX idx_chunk (chunk_cid)" );
+        }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+    }
+
+    /**
+     * Add the `translated` column to an existing premium queue table.
+     *
+     * Standalone mode writes the finished premium text straight into the
+     * dictionary/gettext tables, so the queue never needed to keep it. Connector
+     * mode (WPML / TranslatePress) has no such tables — the external plugin owns
+     * the storage — so the queue row itself is where the premium translation
+     * lives until the connector asks for it.
+     */
+    public static function add_translated_column_to_premium_queue(): void {
+        global $wpdb;
+        $table = $wpdb->prefix . 'transleti_premium_queue';
+        if ( (string) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            return;
+        }
+        // $table is an internal, fixed name ($wpdb->prefix . 'transleti_premium_queue'); no user input.
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $cols = (array) $wpdb->get_col( "SHOW COLUMNS FROM `{$table}`" );
+        if ( ! in_array( 'translated', $cols, true ) ) {
+            $wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN translated longtext NULL AFTER domain" );
         }
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
     }

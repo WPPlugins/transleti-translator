@@ -603,6 +603,7 @@ class Transleti_WPML_Translator {
             if (isset($translated_data['_elementor_data'])) {
                 update_post_meta($translated_id, '_elementor_data', wp_slash($translated_data['_elementor_data']));
                 update_post_meta($translated_id, '_elementor_edit_mode', 'builder');
+                $this->clear_elementor_cache($translated_id);
             }
 
             // Save translated SEO meta fields
@@ -680,6 +681,7 @@ class Transleti_WPML_Translator {
         if (isset($translated_data['_elementor_data'])) {
             update_post_meta($new_id, '_elementor_data', wp_slash($translated_data['_elementor_data']));
             update_post_meta($new_id, '_elementor_edit_mode', 'builder');
+            $this->clear_elementor_cache($new_id);
         }
 
         // Save translated SEO meta fields (after copy_post_meta to override the English originals)
@@ -2458,8 +2460,11 @@ class Transleti_WPML_Translator {
 
         $stripped = trim(wp_strip_all_tags($value));
 
-        // Must contain letters
-        if (!preg_match('/[a-zA-Z\p{L}]{3,}/u', $stripped)) return false;
+        // Must carry real words. Counted over the whole string rather than as a
+        // run of three letters: a phrase built from one- and two-letter words —
+        // "Hi. I am a", "I do", "Yes we can" — has no such run and was being
+        // discarded as if it were a code, leaving it in the source language.
+        if (preg_match_all('/\p{L}/u', $stripped) < 3) return false;
 
         // Skip hex colors
         if (preg_match('/^#[0-9a-fA-F]{3,8}$/', $stripped)) return false;
@@ -2477,6 +2482,48 @@ class Transleti_WPML_Translator {
         if (preg_match('/^(Roboto|Arial|Helvetica|Inter|Open Sans|Lato|Montserrat|Poppins|Nunito|Raleway|Ubuntu|Oswald|Merriweather|Playfair Display|Source Sans|PT Sans|Noto Sans|Work Sans|DM Sans|Josefin Sans|Barlow|Rubik|Fira Sans|Mukta|Karla|Libre Baskerville|Space Grotesk|Manrope|Plus Jakarta Sans)$/i', $stripped)) return false;
 
         return true;
+    }
+
+    /**
+     * Drop Elementor's rendered caches for a post we just re-translated.
+     *
+     * Elementor keeps the finished HTML of every element in the
+     * `_elementor_element_cache` meta and serves THAT instead of re-rendering
+     * from `_elementor_data`. Writing new translations without clearing it means
+     * the work is stored correctly and never appears: the page keeps showing the
+     * previous translation for as long as the cache lives. It is only noticeable
+     * on a SECOND pass — the first translation happens before any cache exists —
+     * which is exactly the re-translation flow (content edited, or the premium
+     * engine improving the home).
+     *
+     * The generated CSS file is dropped too: it is keyed by element ids and goes
+     * stale the same way when the layout changes with the text.
+     *
+     * @param int $post_id Translated post.
+     */
+    private function clear_elementor_cache($post_id) {
+        $post_id = (int) $post_id;
+        if ($post_id <= 0) {
+            return;
+        }
+
+        delete_post_meta($post_id, '_elementor_element_cache');
+        delete_post_meta($post_id, '_elementor_css');
+        delete_post_meta($post_id, '_elementor_page_assets');
+
+        // Remove the compiled CSS file so Elementor rebuilds it on next render.
+        $css = WP_CONTENT_DIR . '/uploads/elementor/css/post-' . $post_id . '.css';
+        if (file_exists($css)) {
+            wp_delete_file($css);
+        }
+
+        // If Elementor is loaded, let it forget the document it may have cached
+        // in memory for this request as well.
+        if (class_exists('\Elementor\Plugin') && isset(\Elementor\Plugin::$instance->documents)) {
+            \Elementor\Plugin::$instance->documents->get($post_id, false);
+        }
+
+        clean_post_cache($post_id);
     }
 
     /**

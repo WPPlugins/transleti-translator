@@ -496,6 +496,56 @@ class Transleti_Translation_Render {
     }
 
     /**
+     * Extract the translatable source strings from a rendered HTML page.
+     *
+     * Read-only counterpart of the buffer pipeline: same parser, same three
+     * extractors, same is_translatable_string() filter — but it translates
+     * nothing and touches no DOM. Connector mode (WPML / TranslatePress) uses it
+     * to capture the home page for premium translation, where there is no output
+     * buffer of our own to capture from. Sharing the extractors is the point:
+     * the captured set must match Standalone's exactly, and a second
+     * implementation would drift.
+     *
+     * @param string $html Rendered page HTML.
+     * @return string[] Unique source strings.
+     */
+    public function extract_source_strings( string $html ): array {
+        if ( '' === trim( $html ) ) {
+            return [];
+        }
+
+        $dom = $this->parse_html( $html );
+        if ( $dom === null ) {
+            return [];
+        }
+
+        $xpath = new DOMXPath( $dom );
+
+        // Drop <link> elements before extracting. Their `title` attribute is head
+        // chrome that no visitor ever reads — "Site » Feed", "oEmbed (JSON)",
+        // "RSD" — and the attribute extractor would otherwise pick it up. In the
+        // live buffer that only wastes a dictionary row; here every captured
+        // string is a paid premium translation, so it must not be captured at all.
+        $links = $xpath->query( '//link' );
+        if ( $links !== false ) {
+            foreach ( iterator_to_array( $links ) as $link ) {
+                if ( $link->parentNode ) {
+                    $link->parentNode->removeChild( $link );
+                }
+            }
+        }
+
+        $translatable = [];
+        $nodes_map    = [];
+
+        $this->extract_text_nodes( $xpath, $translatable, $nodes_map );
+        $this->extract_attribute_nodes( $xpath, $translatable, $nodes_map );
+        $this->extract_page_title( $xpath, $translatable, $nodes_map );
+
+        return array_values( array_unique( $translatable ) );
+    }
+
+    /**
      * Extract translatable text nodes from the DOM.
      */
     private function extract_text_nodes( DOMXPath $xpath, array &$translatable, array &$nodes_map ): void {

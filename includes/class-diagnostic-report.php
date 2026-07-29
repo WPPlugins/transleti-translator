@@ -136,7 +136,7 @@ class Transleti_Diagnostic_Report {
         if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $orig_table ) ) ) {
             $status['originals_total'] = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$orig_table}`" );
         }
-        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         return $status;
     }

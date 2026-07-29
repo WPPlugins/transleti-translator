@@ -1400,7 +1400,7 @@ class Transleti_Settings {
                 <?php esc_html_e( 'No API key set. You can still translate every string by hand from the post editor or the visual editor.', 'transleti-translator' ); ?>
                 <?php printf(
                     /* translators: %s: registration URL */
-                    esc_html__( 'To enable automatic translation, get an optional API key at %s (7-day free trial, no card required).', 'transleti-translator' ),
+                    esc_html__( 'To enable automatic translation, get an optional API key at %s (flat rate, 14-day money-back guarantee).', 'transleti-translator' ),
                     '<a href="https://transleti.com" target="_blank">transleti.com</a>'
                 ); ?>
             </div>
@@ -2431,7 +2431,7 @@ class Transleti_Settings {
                     <p class="description">
                         <?php printf(
                             /* translators: %s: URL to get API key */
-                            esc_html__( 'Optional — only needed for automatic translation. Get a key at %s (7-day free trial, no card required). Leave empty to translate everything by hand.', 'transleti-translator' ),
+                            esc_html__( 'Optional — only needed for automatic translation. Get a key at %s (flat rate, 14-day money-back guarantee). Leave empty to translate everything by hand.', 'transleti-translator' ),
                             '<a href="https://transleti.com" target="_blank" style="color: var(--transleti-primary);">transleti.com</a>'
                         ); ?>
                     </p>

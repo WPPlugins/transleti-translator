@@ -359,7 +359,7 @@ class Transleti_String_Manager {
                 $offset
             )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         return [ 'strings' => $rows ?: [], 'total' => $total ];
     }
@@ -385,7 +385,7 @@ class Transleti_String_Manager {
         $translated   = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE translated != '' AND translated IS NOT NULL" );
         $machine      = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `{$table}` WHERE status = %d", Transleti_Query::MACHINE_TRANSLATED ) );
         $human        = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `{$table}` WHERE status = %d", Transleti_Query::HUMAN_REVIEWED ) );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared
         $untranslated = $total - $translated;
 
         // Is the auto-translation crawl still running? If so, cap at 99% so
@@ -485,7 +485,7 @@ class Transleti_String_Manager {
         $rows = $wpdb->get_results(
             $wpdb->prepare( "SELECT id, original FROM `{$table}` WHERE id IN ({$placeholders})", ...$ids )
         );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 
         if ( empty( $rows ) ) {
             wp_send_json_error( 'No strings found' );
@@ -542,7 +542,7 @@ class Transleti_String_Manager {
         // Table name is derived from $wpdb->prefix + esc_sql() ISO code (safe).
         // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $rows = $wpdb->get_results( "SELECT original, translated, status FROM `{$table}` ORDER BY id DESC" );
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
 
         $names = $languages->get_language_names( $lang );
         $filename = 'transleti-' . $iso . '-' . gmdate( 'Y-m-d' ) . '.csv';

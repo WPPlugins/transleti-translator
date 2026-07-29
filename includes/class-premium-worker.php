@@ -37,11 +37,28 @@ class Transleti_Premium_Worker {
     /** Safety cap on how many home strings we premium-translate (per capture). */
     const MAX_HOME_STRINGS = 400;
 
+    /**
+     * Below this, the fetched home is treated as not ready rather than as a very
+     * small home: even a one-section page carries menu, headings and footer.
+     */
+    const MIN_HOME_STRINGS = 10;
+
     /** Strings packed into a single premium request (amortizes the system prompt). */
     const CHUNK_SIZE = 25;
 
     private array $settings;
     private string $table;
+
+    /**
+     * Per-request cache of the premium map, by language.
+     *
+     * Static so every adapter instance in the request shares it — the connector
+     * builds a fresh adapter per translation pass and the map would otherwise be
+     * re-queried dozens of times. Cleared as soon as new results are written, so
+     * a translation later in the SAME request cannot keep using a map from before
+     * this run's premium landed.
+     */
+    private static array $map_cache = [];
 
     public function __construct( array $settings ) {
         global $wpdb;
@@ -174,7 +191,7 @@ class Transleti_Premium_Worker {
         $hash = md5( $original );
 
         // $this->table is an internal, fixed name; values are bound via $wpdb->prepare.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
         foreach ( $this->target_storage_keys() as $lang ) {
             // INSERT IGNORE: skips if the (store,lang,orig_hash) row already exists,
             // so we never re-queue a string that was already translated or is in flight.
@@ -184,7 +201,7 @@ class Transleti_Premium_Worker {
                 $store, $lang, $original, $hash, $domain, self::ST_PENDING
             ) );
         }
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /**
@@ -245,9 +262,10 @@ class Transleti_Premium_Worker {
             return;
         }
 
-        // Last-resort spend guard: however much a home is edited, never exceed a
-        // handful of paid batches per site per month.
-        if ( ! $this->consume_monthly_batch_allowance() ) {
+        // Last-resort spend guard: however much a home is edited, never exceed the
+        // month's budget. Counted in translations, so the ceiling does not depend
+        // on how big the home is or how many languages the site runs.
+        if ( ! $this->consume_monthly_string_allowance( $this->count_new_translations( $unique ) ) ) {
             return;
         }
 
@@ -287,7 +305,7 @@ class Transleti_Premium_Worker {
             // value is bound through $wpdb->prepare below — the interpolation carries no
             // data. Direct query + no cache: this runs inside a capture that is already
             // throttled by a content hash and cached in a transient right after.
-            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $titles = $wpdb->get_col( $wpdb->prepare(
                 "SELECT DISTINCT post_title
                    FROM {$wpdb->posts}
@@ -296,7 +314,7 @@ class Transleti_Premium_Worker {
                     AND post_title IN ({$placeholders})",
                 $strings
             ) );
-            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $titles = is_array( $titles ) ? $titles : [];
             set_transient( $cache_key, $titles, 5 * MINUTE_IN_SECONDS );
         }
@@ -312,15 +330,65 @@ class Transleti_Premium_Worker {
     }
 
     /**
-     * Spend guard: allow only a few paid home batches per site per calendar month.
+     * Spend guard: cap the premium translations a site may buy per calendar month.
      *
-     * The string-set hash already stops repeat batches for unchanged content, but
-     * a site whose home is genuinely edited over and over would still bill each
-     * time. Returns false when the allowance is used up (the capture is skipped and
-     * the hash is NOT stored, so the same content is retried next month).
+     * The string-set hash already stops repeat spending on unchanged content, but a
+     * home that is genuinely edited over and over would bill every time.
+     *
+     * The budget is counted in TRANSLATIONS (one string into one language), not in
+     * batches, because a batch is not a fixed amount of money: a 63-string home in
+     * one language and a 400-string home in 39 languages are both "one batch" and
+     * differ by two orders of magnitude in cost. Counting translations makes the
+     * monthly ceiling the same for every site regardless of home size and language
+     * count, which is the number that actually has to stay below the subscription.
+     *
+     * A capture is never cut in half — half a premium home is worse than none — so
+     * it is allowed only when it fits in what is left. The one exception is the
+     * first capture of the month, which always goes through however big it is:
+     * otherwise a site with a large home in many languages would never get any
+     * premium at all, which is precisely the site that most needs it.
+     *
+     * @param int $count Translations this capture would buy (strings × languages).
      */
-    private function consume_monthly_batch_allowance(): bool {
-        $option = 'transleti_premium_home_batches';
+    private function count_new_translations( array $strings ): int {
+        global $wpdb;
+
+        $langs = $this->target_storage_keys();
+        if ( empty( $strings ) || empty( $langs ) ) {
+            return 0;
+        }
+
+        $total = count( $strings ) * count( $langs );
+
+        // enqueue_string() is INSERT IGNORE on (store, lang, orig_hash), so a
+        // string already in the queue costs nothing. Charging the budget for the
+        // whole home on every capture would let a single edited headline burn a
+        // month's allowance while buying one translation — and then block the next
+        // genuine change. Only the rows that will really be created are counted.
+        $hashes = array_map( 'md5', $strings );
+        $existing = 0;
+
+        // Chunked: a 400-string home across 49 languages is a very large IN list.
+        foreach ( array_chunk( $hashes, 200 ) as $chunk ) {
+            $ph_hash = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+            $ph_lang = implode( ',', array_fill( 0, count( $langs ), '%s' ) );
+            // $this->table is an internal, fixed name; every value is bound below.
+            // The %s placeholders are built above to match the number of values, so
+            // the sniff sees variables instead of literal placeholders in the query.
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $existing += (int) $wpdb->get_var( $wpdb->prepare(
+                "SELECT COUNT(*) FROM `{$this->table}`
+                  WHERE orig_hash IN ({$ph_hash}) AND lang IN ({$ph_lang})",
+                array_merge( $chunk, $langs )
+            ) );
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        }
+
+        return max( 0, $total - $existing );
+    }
+
+    private function consume_monthly_string_allowance( int $count ): bool {
+        $option = 'transleti_premium_home_strings';
         $month  = gmdate( 'Y-m' );
         $state  = get_option( $option, [] );
 
@@ -329,17 +397,26 @@ class Transleti_Premium_Worker {
         }
 
         /**
-         * Filter: how many premium home batches a site may spend per month.
+         * Filter: how many premium translations (string × language) a site may buy
+         * per month.
          *
-         * @param int $max Default 6.
+         * Default 12000. At current premium pricing that is roughly one euro a
+         * month at the very worst — a 400-string home across 39 languages exhausts
+         * it in a single capture, while a small home gets several re-captures.
+         *
+         * @param int $max Default 12000.
          */
-        $max = (int) apply_filters( 'transleti_premium_home_batches_per_month', 6 );
+        $max = (int) apply_filters( 'transleti_premium_strings_per_month', 12000 );
 
-        if ( (int) $state['count'] >= $max ) {
+        $spent = (int) $state['count'];
+        $count = max( 0, $count );
+
+        // Anything after the first capture has to fit in the remaining budget.
+        if ( $spent > 0 && $spent + $count > $max ) {
             return false;
         }
 
-        $state['count'] = (int) $state['count'] + 1;
+        $state['count'] = $spent + $count;
         update_option( $option, $state, false );
         return true;
     }
@@ -397,6 +474,13 @@ class Transleti_Premium_Worker {
             return;
         }
 
+        // Menu labels are cheap (a handful of words) but they are still paid work,
+        // so they come out of the same monthly budget. If it is exhausted, the menu
+        // stays on the normal engine until next month, like the home.
+        if ( ! $this->consume_monthly_string_allowance( $this->count_new_translations( $labels ) ) ) {
+            return;
+        }
+
         foreach ( $labels as $s ) {
             $this->enqueue_string( 'dictionary', $s );
         }
@@ -411,6 +495,11 @@ class Transleti_Premium_Worker {
         if ( ! $this->is_active() ) {
             return;
         }
+        // Connector mode has no output buffer to capture the home from, so fetch
+        // it here (hourly at most). Standalone captures it while rendering.
+        if ( $this->is_connector() ) {
+            $this->capture_home_for_connector();
+        }
         // Capture menu labels (cheap, hash-throttled), then poll in-flight
         // batches (frees rows), then submit new pending work.
         $this->capture_menu_strings();
@@ -422,7 +511,7 @@ class Transleti_Premium_Worker {
         global $wpdb;
 
         // $this->table is an internal, fixed name; values are bound via $wpdb->prepare / $wpdb->update.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $batch_ids = $wpdb->get_col( $wpdb->prepare(
             "SELECT DISTINCT batch_id FROM `{$this->table}` WHERE status = %d AND batch_id IS NOT NULL",
             self::ST_SUBMITTED
@@ -431,8 +520,17 @@ class Transleti_Premium_Worker {
             return;
         }
 
-        $client = $this->client();
-        $query  = $this->query();
+        $client       = $this->client();
+        $is_connector = $this->is_connector();
+        $query        = $is_connector ? null : $this->query();
+        $touched      = [];   // connector mode: languages that received premium text.
+
+        // The `translated` column arrived with connector support. Writing to a
+        // column that is not there yet would fail the whole update, leaving the
+        // row stuck as "submitted" and re-polled forever — so check once and, if
+        // it is missing, still mark the row done (Standalone has already stored
+        // the text in its dictionary anyway).
+        $has_translated_col = $this->has_translated_column();
 
         foreach ( $batch_ids as $batch_id ) {
             $st = $client->status( (string) $batch_id );
@@ -472,13 +570,16 @@ class Transleti_Premium_Worker {
                         $text = isset( $arr[ $pos ] ) ? trim( (string) $arr[ $pos ] ) : '';
                     }
 
-                    // Reject "echoes": in grouped mode the premium engine sometimes returns a
-                    // short string unchanged for a non-default target (e.g.
-                    // "Prices" for a French page). That is worse than
-                    // LibreTranslate, which renders these correctly ("Prix"), so
-                    // we must not store it as premium. Only letter-bearing
-                    // originals count — numbers/codes/symbols are legitimately
-                    // unchanged and fine to keep.
+                    // "Echo": the premium engine returned the string unchanged. That
+                    // is an answer, not a failure — plenty of words are identical in
+                    // the target language ("Contact" in French), and brand names,
+                    // people and addresses must never change ("Behance", "Dribbble",
+                    // "hello@example.com"). Handing those to the normal engine is
+                    // what produced "Personne à contacter" for a menu item and turned
+                    // Behance into "Débrouillement", so the home keeps what premium
+                    // says. It is only tracked here to skip the wrong-language guard
+                    // below, which would otherwise flag an unchanged Latin word on a
+                    // non-Latin page.
                     $is_echo = ( $text !== '' && $text === (string) $row->original && ! self::is_volatile( $text ) );
 
                     $iso = substr( (string) $row->lang, 0, 2 );
@@ -495,20 +596,47 @@ class Transleti_Premium_Worker {
                     // khoản của tôi" for a Thai page) — reject so LT covers it.
                     $wrong_lang = ( $text !== '' && ! $is_echo && ! Transleti_Machine_Translator::target_uses_own_script( $text, $iso ) );
 
-                    // Accept only a real translation; reject empties + chatter + echoes + foreign/wrong-language script.
-                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $is_echo && ! $foreign && ! $wrong_lang );
+                    // Accept the premium answer; reject only empties, chatter and
+                    // foreign/wrong-language script — the cases where the output is
+                    // not a translation at all.
+                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $foreign && ! $wrong_lang );
 
-                    if ( $good ) {
-                        if ( $row->store === 'gettext' ) {
+                    // An echo can be the right answer ("Contact" in French, a brand,
+                    // an address) or the model being lazy — and it is not
+                    // deterministic: the same home <title> came back as "Inicio -
+                    // TransLeti" one run and unchanged the next. So ask once more
+                    // before believing it. A string that comes back unchanged twice
+                    // really is unchanged in that language; one that does not was
+                    // just a lazy first answer, and the retry rescues it. Only the
+                    // premium engine is ever consulted — the normal engine does not
+                    // get a say on home copy.
+                    if ( $good && $is_echo && (int) $row->attempts < 1 ) {
+                        $wpdb->update(
+                            $this->table,
+                            [ 'status' => self::ST_PENDING, 'attempts' => 1, 'batch_id' => null, 'chunk_cid' => null, 'chunk_pos' => null ],
+                            [ 'id' => (int) $row->id ],
+                            [ '%d', '%d', '%s', '%s', '%s' ],
+                            [ '%d' ]
+                        );
+                    } elseif ( $good ) {
+                        // Standalone owns its dictionary/gettext tables, so the
+                        // premium text goes straight in. Connector mode has none:
+                        // the text stays on the queue row and Engine_Adapter hands
+                        // it to WPML/TranslatePress at translation time.
+                        if ( $is_connector ) {
+                            $this->push_premium_to_connector( (string) $row->lang, (string) $row->original, $text, $touched );
+                        } elseif ( $row->store === 'gettext' ) {
                             $query->save_premium_gettext( $row->original, $text, (string) $row->domain, $row->lang );
                         } else {
                             $query->save_premium_dictionary( $row->original, $text, $row->lang );
                         }
-                        $wpdb->update( $this->table, [ 'status' => self::ST_DONE ], [ 'id' => (int) $row->id ], [ '%d' ], [ '%d' ] );
-                    } elseif ( $is_echo ) {
-                        // Deterministic — retrying would just echo again and waste
-                        // a premium call. Give up now; LibreTranslate covers it.
-                        $wpdb->update( $this->table, [ 'status' => self::ST_FAILED ], [ 'id' => (int) $row->id ], [ '%d' ], [ '%d' ] );
+                        $done = [ 'status' => self::ST_DONE ];
+                        $fmt  = [ '%d' ];
+                        if ( $has_translated_col ) {
+                            $done['translated'] = $text;
+                            $fmt[]              = '%s';
+                        }
+                        $wpdb->update( $this->table, $done, [ 'id' => (int) $row->id ], $fmt, [ '%d' ] );
                     } else {
                         // errored / mismatch / chatter / empty — retry up to
                         // MAX_ATTEMPTS, then give up (LibreTranslate keeps it).
@@ -522,7 +650,17 @@ class Transleti_Premium_Worker {
                 }
             }
         }
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        if ( ! empty( $touched ) ) {
+            // New premium text landed in this request: anything translated from
+            // here on must see it, so drop the cached map before continuing.
+            self::$map_cache = [];
+        }
+
+        if ( $is_connector && ! empty( $touched ) ) {
+            $this->after_connector_premium( array_keys( $touched ) );
+        }
     }
 
     /**
@@ -554,7 +692,7 @@ class Transleti_Premium_Worker {
         global $wpdb;
 
         // $this->table is an internal, fixed name; values are bound via $wpdb->prepare / $wpdb->update.
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $rows = $wpdb->get_results( $wpdb->prepare(
             "SELECT id, lang, original FROM `{$this->table}`
              WHERE status = %d ORDER BY lang ASC, id ASC LIMIT %d",
@@ -622,7 +760,7 @@ class Transleti_Premium_Worker {
                 );
             }
         }
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
     }
 
     /* ---------------------------------------------------------------------
@@ -631,6 +769,14 @@ class Transleti_Premium_Worker {
 
     /** Target language storage keys (all configured languages except the default). */
     private function target_storage_keys(): array {
+        // Connector mode: the language list belongs to WPML / TranslatePress, not
+        // to our settings (which stay empty there). Key the rows by the SAME
+        // LibreTranslate code the connector passes to Transleti_Engine_Adapter, so
+        // the lookup at translation time is an exact match with no mapping step.
+        if ( $this->is_connector() ) {
+            return $this->connector_target_codes();
+        }
+
         $languages = Transleti_Core::get_instance()->get_component( 'languages' );
         $default   = (string) ( $this->settings['default_language'] ?? '' );
         $out       = [];
@@ -645,6 +791,10 @@ class Transleti_Premium_Worker {
 
     /** Map storage key => English language name, for the translation prompt. */
     private function iso_name_map(): array {
+        if ( $this->is_connector() ) {
+            return $this->connector_name_map();
+        }
+
         $languages = Transleti_Core::get_instance()->get_component( 'languages' );
         $default   = (string) ( $this->settings['default_language'] ?? '' );
         $map       = [];
@@ -661,7 +811,9 @@ class Transleti_Premium_Worker {
 
     private function default_language_name(): string {
         $languages = Transleti_Core::get_instance()->get_component( 'languages' );
-        $default   = (string) ( $this->settings['default_language'] ?? 'en_US' );
+        $default   = $this->is_connector()
+            ? (string) Transleti_Mode::detector()->get_default_language()
+            : (string) ( $this->settings['default_language'] ?? 'en_US' );
         if ( $languages ) {
             $name = $languages->get_language_names( $default, 'english_name' );
             $name = is_array( $name ) ? reset( $name ) : (string) $name;
@@ -670,5 +822,456 @@ class Transleti_Premium_Worker {
             }
         }
         return 'English';
+    }
+
+    /* ==================================================================
+     * Connector mode (WPML / TranslatePress)
+     *
+     * Premium works exactly as in Standalone — same capture, same throttle,
+     * same spend guard, same quality guards — with two differences:
+     *
+     *   1) the language list comes from WPML/TranslatePress instead of our
+     *      settings, keyed by the LibreTranslate code the connector already
+     *      passes to Transleti_Engine_Adapter;
+     *   2) the finished text is NOT written into our dictionary/gettext tables
+     *      (they are not used in connector mode — the external plugin owns the
+     *      storage). It stays on the queue row, and Transleti_Engine_Adapter
+     *      serves it instead of calling LibreTranslate. The connector then
+     *      stores that premium text in its own tables as if it came from the
+     *      engine, so nothing else in WPML/TranslatePress needs to change.
+     * ================================================================== */
+
+    private function is_connector(): bool {
+        return class_exists( 'Transleti_Mode' ) && Transleti_Mode::is_connector();
+    }
+
+    /**
+     * Does the queue table have the `translated` column yet?
+     *
+     * Creates it on the spot if the migration has not run (a site can be on new
+     * code with the old schema until the version option is refreshed). Cached for
+     * a day so this is not a SHOW COLUMNS on every cron tick.
+     */
+    private function has_translated_column(): bool {
+        static $has = null;
+        if ( null !== $has ) {
+            return $has;
+        }
+        if ( get_transient( 'transleti_premium_has_translated_col' ) ) {
+            $has = true;
+            return $has;
+        }
+
+        global $wpdb;
+        // $this->table is an internal, fixed name; no user input.
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $cols = (array) $wpdb->get_col( "SHOW COLUMNS FROM `{$this->table}`" );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        if ( ! in_array( 'translated', $cols, true ) ) {
+            Transleti_Activator::add_translated_column_to_premium_queue();
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $cols = (array) $wpdb->get_col( "SHOW COLUMNS FROM `{$this->table}`" );
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+        }
+
+        $has = in_array( 'translated', $cols, true );
+        if ( $has ) {
+            set_transient( 'transleti_premium_has_translated_col', 1, DAY_IN_SECONDS );
+        }
+        return $has;
+    }
+
+    /**
+     * Target languages as LibreTranslate codes, taken from the active connector.
+     *
+     * @return string[]
+     */
+    private function connector_target_codes(): array {
+        $detector = Transleti_Mode::detector();
+        $out      = [];
+        foreach ( (array) $detector->get_target_languages() as $locale ) {
+            $code = (string) $detector->locale_to_libretranslate_code( $locale );
+            if ( '' !== $code ) {
+                $out[] = $code;
+            }
+        }
+        return array_values( array_unique( $out ) );
+    }
+
+    /** Map LibreTranslate code => English language name, for the premium prompt. */
+    private function connector_name_map(): array {
+        $detector  = Transleti_Mode::detector();
+        $languages = Transleti_Core::get_instance()->get_component( 'languages' );
+        $map       = [];
+        foreach ( (array) $detector->get_target_languages() as $locale ) {
+            $code = (string) $detector->locale_to_libretranslate_code( $locale );
+            if ( '' === $code || isset( $map[ $code ] ) ) {
+                continue;
+            }
+            $name = $languages ? $languages->get_language_names( $locale, 'english_name' ) : '';
+            $name = is_array( $name ) ? reset( $name ) : (string) $name;
+            $map[ $code ] = $name !== '' ? $name : $code;
+        }
+        return $map;
+    }
+
+    /**
+     * Capture the home page's source strings in connector mode.
+     *
+     * Standalone captures them from its own output buffer while rendering the
+     * home. Connector mode has no output buffer (the external plugin owns the
+     * front end), so we fetch the home page over HTTP in the default language
+     * and run the SAME extractor the render layer uses. That is what makes the
+     * result identical to Standalone: the captured set is the rendered page —
+     * body copy, menu labels, the <title> and the meta description — not just
+     * the post content.
+     *
+     * Throttled twice over: capture_home_strings() only enqueues when the home
+     * copy actually changed, and this fetch itself runs at most once an hour.
+     */
+    public function capture_home_for_connector(): void {
+        if ( ! $this->is_active() || get_transient( 'transleti_premium_home_fetch' ) ) {
+            return;
+        }
+        // Short throttle first, so a fetch that dies (timeout, fatal) cannot be
+        // retried on the very next cron minute. It is extended to the full hour
+        // only once the page has proved to be a real, complete home.
+        set_transient( 'transleti_premium_home_fetch', 1, 5 * MINUTE_IN_SECONDS );
+
+        $url      = home_url( '/' );
+        $response = wp_remote_get( $url, [
+            'timeout'    => 20,
+            'redirection' => 3,
+            'sslverify'  => false,
+            // Identify ourselves so the crawl is attributable in access logs, and
+            // so caching layers can be told apart from real visitors.
+            'user-agent' => 'Transleti-Premium/' . TRANSLETI_VERSION . '; ' . home_url( '/' ),
+            'headers'    => [ 'X-Transleti-Crawl' => '1' ],
+        ] );
+
+        if ( is_wp_error( $response ) || (int) wp_remote_retrieve_response_code( $response ) !== 200 ) {
+            return;
+        }
+        $html = (string) wp_remote_retrieve_body( $response );
+        if ( '' === $html ) {
+            return;
+        }
+
+        $render  = new Transleti_Translation_Render( $this->settings );
+        $strings = $render->extract_source_strings( $html );
+
+        // Do not pay for a snapshot of a home that was not really there. Right
+        // after activation (or during a cache warm-up, a maintenance screen or a
+        // half-built page) the fetch can come back with almost nothing. Capturing
+        // that would burn one of the month's batches on a handful of strings AND
+        // store its hash, so the real home would look "already captured".
+        //
+        // Bailing out without extending the throttle means the next cron minute
+        // tries again, and the home is captured properly as soon as it is up.
+        if ( count( $strings ) < self::MIN_HOME_STRINGS || $this->looks_like_holding_page( $html ) ) {
+            transleti_log( '[Transleti-Premium] Home fetch looked incomplete (' . count( $strings ) . ' strings) — not capturing yet.' );
+            return;
+        }
+
+        set_transient( 'transleti_premium_home_fetch', 1, HOUR_IN_SECONDS );
+        $this->capture_home_strings( $strings );
+    }
+
+    /**
+     * Is this our own "translation in progress" page, or a maintenance screen,
+     * rather than the site's real home? Those render fine and would otherwise
+     * pass the string-count check on a wordy template.
+     */
+    private function looks_like_holding_page( string $html ): bool {
+        foreach ( [ 'transleti-503', 'transleti_503', 'translation in progress', 'briefly unavailable for scheduled maintenance' ] as $marker ) {
+            if ( stripos( $html, $marker ) !== false ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Push one finished premium string into the active connector's own storage.
+     *
+     * Interception in Transleti_Engine_Adapter only covers strings the connector
+     * has NOT translated yet — once WPML/TranslatePress holds a translation it
+     * never asks the engine again. So a home string that LibreTranslate reached
+     * first would keep its weaker version forever (this is exactly how the home
+     * <title> ended up as "Casa - Transleti"). Standalone solves it by overwriting
+     * the dictionary row; each connector gets the equivalent here.
+     *
+     * @param string $lang    LibreTranslate code of the target language.
+     * @param string $original Source string.
+     * @param string $text    Premium translation.
+     * @param array  $touched Collects languages that changed (by reference).
+     */
+    private function push_premium_to_connector( string $lang, string $original, string $text, array &$touched ): void {
+        $detector = Transleti_Mode::detector();
+
+        if ( $detector->is_translatepress() ) {
+            if ( $this->push_premium_to_trp( $lang, $original, $text ) ) {
+                $touched[ $lang ] = true;
+            }
+            return;
+        }
+
+        if ( $detector->is_wpml() ) {
+            // WPML stores translations as duplicated posts and menu items, not as
+            // per-string rows, so there is nothing to overwrite one string at a
+            // time. Instead we note the language and, once the batch is written,
+            // ask WPML to re-translate the home — which routes back through the
+            // adapter and now gets the premium text.
+            $touched[ $lang ] = true;
+        }
+    }
+
+    /**
+     * Overwrite a TranslatePress dictionary row with the premium translation.
+     *
+     * Existing rows only. A missing row is left alone on purpose: TranslatePress
+     * links rows to trp_original_strings via original_id, and a row inserted
+     * without that link is not served. Those strings are covered by the adapter
+     * instead, which hands TranslatePress the premium text the first time it asks
+     * and lets it create a properly linked row.
+     *
+     * @return bool True if at least one row was updated.
+     */
+    private function push_premium_to_trp( string $lang, string $original, string $text ): bool {
+        global $wpdb;
+
+        $settings = get_option( 'trp_settings', [] );
+        $default  = (string) ( $settings['default-language'] ?? '' );
+        $targets  = (array) ( $settings['translation-languages'] ?? [] );
+        if ( '' === $default ) {
+            return false;
+        }
+
+        $detector = Transleti_Mode::detector();
+        $updated  = false;
+
+        foreach ( $targets as $locale ) {
+            if ( $locale === $default || $detector->locale_to_libretranslate_code( $locale ) !== $lang ) {
+                continue;
+            }
+
+            $table = $wpdb->prefix . 'trp_dictionary_' . strtolower( $default ) . '_' . strtolower( $locale );
+            // Table name is built from TranslatePress's own configured locales, not
+            // from user input, and a table name cannot be a prepared placeholder.
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            if ( (string) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+                continue;
+            }
+            // status 2 = machine translated, the value TranslatePress itself writes.
+            // Keeping it means the string still behaves like any other automatic
+            // translation (editable, re-translatable) — we only improve the text.
+            $rows = $wpdb->query( $wpdb->prepare(
+                "UPDATE `{$table}` SET translated = %s, status = 2 WHERE original = %s AND translated <> %s",
+                $text, $original, $text
+            ) );
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+            if ( $rows > 0 ) {
+                $updated = true;
+            }
+        }
+
+        return $updated;
+    }
+
+    /**
+     * Follow-up work after a connector batch has been written.
+     *
+     * TranslatePress needs its per-language caches dropped so visitors stop being
+     * served the previous text. WPML needs the home page flagged for
+     * re-translation and its menu labels refreshed, since neither is stored as
+     * individual strings.
+     *
+     * @param string[] $langs LibreTranslate codes that received premium text.
+     */
+    private function after_connector_premium( array $langs ): void {
+        $detector = Transleti_Mode::detector();
+
+        if ( $detector->is_translatepress() ) {
+            // TranslatePress caches rendered translations; without this the old
+            // text keeps being served until the cache expires on its own.
+            if ( function_exists( 'trp_clear_trp_cache' ) ) {
+                trp_clear_trp_cache();
+            }
+            wp_cache_flush();
+            return;
+        }
+
+        if ( $detector->is_wpml() ) {
+            $this->flag_wpml_home_for_retranslation();
+            $this->refresh_wpml_menu_labels( $langs );
+        }
+    }
+
+    /**
+     * Mark the front page's WPML translations as needing an update, so the
+     * connector's re-translation phase rebuilds them through the adapter — which
+     * now serves the premium text for the home's strings, title and SEO fields.
+     */
+    private function flag_wpml_home_for_retranslation(): void {
+        global $wpdb;
+
+        $front_id = (int) get_option( 'page_on_front' );
+        if ( ! $front_id ) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML API hook
+        $trid = apply_filters( 'wpml_element_trid', null, $front_id, 'post_' . get_post_type( $front_id ) );
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML API hook
+        $source = apply_filters( 'wpml_default_language', null );
+        if ( ! $trid || ! $source ) {
+            return;
+        }
+
+        $ids = $wpdb->get_col( $wpdb->prepare(
+            "SELECT translation_id FROM {$wpdb->prefix}icl_translations
+             WHERE trid = %d AND language_code != %s AND source_language_code IS NOT NULL",
+            $trid,
+            $source
+        ) );
+
+        foreach ( (array) $ids as $translation_id ) {
+            $exists = (int) $wpdb->get_var( $wpdb->prepare(
+                "SELECT rid FROM {$wpdb->prefix}icl_translation_status WHERE translation_id = %d",
+                (int) $translation_id
+            ) );
+            if ( $exists ) {
+                $wpdb->update(
+                    $wpdb->prefix . 'icl_translation_status',
+                    [ 'needs_update' => 1 ],
+                    [ 'translation_id' => (int) $translation_id ],
+                    [ '%d' ],
+                    [ '%d' ]
+                );
+            }
+        }
+
+        // The re-translation phase is gated by a content hash; clearing it makes
+        // the home eligible again without having to edit the page.
+        delete_post_meta( $front_id, '_transleti_content_md5' );
+    }
+
+    /**
+     * Rewrite the labels of already-translated WPML menus with the premium text.
+     *
+     * WPML translates a menu once and never revisits it, so the labels would keep
+     * whatever LibreTranslate produced. Source and translated menus hold their
+     * items in the same order (the connector duplicates them one by one), so the
+     * source label of each translated item is its counterpart at the same
+     * position. Anything that does not line up is skipped rather than guessed.
+     *
+     * @param string[] $langs LibreTranslate codes that received premium text.
+     */
+    private function refresh_wpml_menu_labels( array $langs ): void {
+        if ( ! function_exists( 'wp_get_nav_menu_items' ) ) {
+            return;
+        }
+
+        $detector = Transleti_Mode::detector();
+        $menu_ids = array_filter( array_map( 'intval', (array) get_nav_menu_locations() ) );
+        $menu_ids = array_values( array_unique( $menu_ids ) );
+        if ( empty( $menu_ids ) ) {
+            return;
+        }
+
+        foreach ( (array) $detector->get_target_languages() as $locale ) {
+            $code = (string) $detector->locale_to_libretranslate_code( $locale );
+            if ( ! in_array( $code, $langs, true ) ) {
+                continue;
+            }
+            $map = $this->get_premium_map( $code );
+            if ( empty( $map ) ) {
+                continue;
+            }
+            // WPML identifies languages by its own code, not by the WP locale.
+            $wpml_code = $this->wpml_code_for_locale( $locale );
+
+            foreach ( $menu_ids as $menu_id ) {
+                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML API hook
+                $translated_menu = apply_filters( 'wpml_object_id', $menu_id, 'nav_menu', false, $wpml_code );
+                if ( ! $translated_menu || (int) $translated_menu === (int) $menu_id ) {
+                    continue;
+                }
+
+                $source_items = wp_get_nav_menu_items( $menu_id, [ 'update_post_term_cache' => false ] );
+                $target_items = wp_get_nav_menu_items( (int) $translated_menu, [ 'update_post_term_cache' => false ] );
+                if ( empty( $source_items ) || empty( $target_items )
+                    || count( $source_items ) !== count( $target_items ) ) {
+                    continue; // Structures differ — do not guess which label is which.
+                }
+
+                foreach ( $source_items as $i => $source_item ) {
+                    $label = trim( (string) $source_item->title );
+                    if ( '' === $label || ! isset( $map[ $label ] ) ) {
+                        continue;
+                    }
+                    $target_item = $target_items[ $i ];
+                    if ( (string) $target_item->title === $map[ $label ] ) {
+                        continue;
+                    }
+                    wp_update_post( [
+                        'ID'         => (int) $target_item->ID,
+                        'post_title' => $map[ $label ],
+                    ] );
+                }
+            }
+        }
+    }
+
+    /** WPML language code for a WP locale (WPML keys everything by code, not locale). */
+    private function wpml_code_for_locale( string $locale ): string {
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML API hook
+        $languages = apply_filters( 'wpml_active_languages', null, [ 'skip_missing' => 0 ] );
+        if ( is_array( $languages ) ) {
+            foreach ( $languages as $code => $lang ) {
+                if ( isset( $lang['default_locale'] ) && $lang['default_locale'] === $locale ) {
+                    return (string) $code;
+                }
+            }
+        }
+        return strtolower( substr( $locale, 0, 2 ) );
+    }
+
+    /**
+     * Premium translations ready for a language, as [ original => translated ].
+     *
+     * Used by Transleti_Engine_Adapter to serve premium text instead of calling
+     * LibreTranslate. Cached per request: the adapter is called many times during
+     * one cron run and the set is small (a home page's worth of strings).
+     *
+     * @param string $lang LibreTranslate code (as passed to the adapter).
+     */
+    public function get_premium_map( string $lang ): array {
+        $lang = strtolower( trim( $lang ) );
+        if ( '' === $lang ) {
+            return [];
+        }
+        if ( isset( self::$map_cache[ $lang ] ) ) {
+            return self::$map_cache[ $lang ];
+        }
+
+        global $wpdb;
+        // $this->table is an internal, fixed name; values are bound via $wpdb->prepare.
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT original, translated FROM `{$this->table}`
+             WHERE lang = %s AND status = %d AND translated IS NOT NULL AND translated <> ''",
+            $lang, self::ST_DONE
+        ) );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        $map = [];
+        foreach ( (array) $rows as $row ) {
+            $map[ (string) $row->original ] = (string) $row->translated;
+        }
+
+        self::$map_cache[ $lang ] = $map;
+        return $map;
     }
 }

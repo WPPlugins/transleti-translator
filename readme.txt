@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, woocommerce, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.39
+Stable tag: 1.9.40
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -155,8 +155,19 @@ No personal data of site visitors is sent to the service. Only the text content 
 7. Images — replace logos, infographics or any image with a localized version per language.
 8. Support — send a diagnostic report to Transleti with environment info, plugin settings and recent debug log lines.
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
+10. Connector Mode — when WPML or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+
+= 1.9.40 =
+* New: the higher-quality home page translation now also works in Connector Mode. If the plugin runs behind WPML or TranslatePress, your home page, its SEO title and description and your navigation menu get the same premium treatment they already had in Standalone, while the rest of the site keeps using the regular engine. Nothing to configure.
+* Fix: **Elementor pages were re-translated but the change never appeared.** Elementor serves a stored copy of the rendered page, so an updated translation stayed invisible until that copy expired. This affected every re-translation in Connector Mode — edit a page, and the new translation was saved correctly and never shown. The stored copy is now cleared whenever a translation is written.
+* Fix: short phrases built from small words ("Hi. I am a") were skipped in Elementor content and stayed in the source language, because they were mistaken for code.
+* Fix: brand names, people's names and email addresses on the home page are no longer altered. When the translation engine returns a word unchanged because it is the same in the target language, that answer is now kept instead of being replaced by a second, worse attempt — which is what turned menu items like "Contact" into a full sentence.
+* Fix: home page translation could start from a page that had not finished loading, right after installing or resetting the site. It now waits for the real page.
+* Fix: the monthly premium allowance was charged for the whole home page even when a single line had changed, so editing your headline a few times could use it up without actually translating anything. Only new text counts now.
+* Change: the monthly premium allowance is counted in translations rather than in batches, so the ceiling no longer depends on how large your home page is or how many languages you run.
+* Change: the free trial has been replaced by a 14-day money-back guarantee, and the plugin no longer contains the code that cleared translations when a trial ended unpaid. Your translations are yours.
 
 = 1.9.39 =
 * New: **TranslatePress Connector Mode.** Already using TranslatePress? Keep it in charge of your languages, URLs and stored translations, and let Transleti work as its automatic translation engine. Transleti appears as a translation engine inside TranslatePress and, on top of that, translates your pages in the background instead of waiting for a visitor to open each one — so your site gets translated on its own. Detected and enabled automatically; you can force plain Standalone mode from the Connector tab. WooCommerce shops are supported.

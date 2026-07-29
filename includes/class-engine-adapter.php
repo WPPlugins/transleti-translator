@@ -65,6 +65,11 @@ final class Transleti_Engine_Adapter {
 		if ( ! $this->is_active() ) {
 			return $text; // gate: sin suscripción no se traduce.
 		}
+		// Premium (home + SEO + menú) manda sobre el motor normal.
+		$premium = $this->premium_lookup( [ $text ], $target );
+		if ( isset( $premium[0] ) ) {
+			return $premium[0];
+		}
 		// Reordenar: motor actual = (texto, DESTINO, ORIGEN).
 		$result = $this->engine->translate_single( $text, $target, $source );
 		return ( is_string( $result ) && '' !== $result ) ? $result : $text;
@@ -83,20 +88,75 @@ final class Transleti_Engine_Adapter {
 		if ( ! $this->is_active() ) {
 			return $texts; // gate: devuelve los originales, alineados.
 		}
+
+		// Premium primero: las cadenas de la home/menú/SEO ya traducidas con el motor
+		// de calidad se sirven tal cual y NO se envían a LibreTranslate (mejor
+		// calidad y, de paso, menos trabajo para el motor). El resto sigue su curso.
+		$originals = $texts;
+		$premium   = $this->premium_lookup( $texts, $target );
+		if ( ! empty( $premium ) ) {
+			$texts = array_diff_key( $texts, $premium );
+			if ( empty( $texts ) ) {
+				return $premium;
+			}
+		}
+
 		// Reordenar: motor actual = (array, DESTINO, ORIGEN). OJO: translate() devuelve
 		// el array keyed por el STRING DE ORIGEN (no por la clave de entrada) y puede
 		// OMITIR los que descartó. Alineamos por el texto original; donde no haya
 		// traducción, se deja el original.
 		$translated = $this->engine->translate( $texts, $target, $source );
 
+		// Recorremos las cadenas de ENTRADA (no las que quedaron tras quitar las
+		// premium) para devolver el array completo, con sus claves y en su orden.
 		$out = [];
-		foreach ( $texts as $key => $original ) {
+		foreach ( $originals as $key => $original ) {
+			if ( isset( $premium[ $key ] ) ) {
+				$out[ $key ] = $premium[ $key ];
+				continue;
+			}
 			$out[ $key ] = (
 				is_array( $translated )
 				&& isset( $translated[ $original ] )
 				&& is_string( $translated[ $original ] )
 				&& '' !== $translated[ $original ]
 			) ? $translated[ $original ] : $original;
+		}
+		return $out;
+	}
+
+	/**
+	 * Traducciones premium ya disponibles para las cadenas dadas.
+	 *
+	 * Devuelve SOLO las que existen, con la MISMA clave de entrada, para que quien
+	 * llama pueda quitarlas del lote y fusionarlas después. Vacío si el premium no
+	 * está activo o si no hay nada guardado para ese idioma.
+	 *
+	 * @param array  $texts  Cadenas de entrada (clave => original).
+	 * @param string $target Código de idioma destino tal cual lo pasa el conector.
+	 * @return array Clave de entrada => traducción premium.
+	 */
+	private function premium_lookup( array $texts, string $target ): array {
+		$worker = Transleti_Core::get_instance()->get_component( 'premium_worker' );
+		if ( ! $worker instanceof Transleti_Premium_Worker ) {
+			return [];
+		}
+		$map = $worker->get_premium_map( $target );
+		if ( empty( $map ) ) {
+			return [];
+		}
+
+		$out = [];
+		foreach ( $texts as $key => $original ) {
+			$original = (string) $original;
+			// Coincidencia exacta y, si no, sin espacios alrededor: el conector
+			// puede entregar la cadena con el espaciado del HTML mientras que la
+			// captura de la home la guardó ya recortada.
+			if ( isset( $map[ $original ] ) ) {
+				$out[ $key ] = $map[ $original ];
+			} elseif ( isset( $map[ trim( $original ) ] ) ) {
+				$out[ $key ] = $map[ trim( $original ) ];
+			}
 		}
 		return $out;
 	}
