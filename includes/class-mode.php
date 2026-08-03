@@ -55,12 +55,11 @@ final class Transleti_Mode {
 		}
 
 		// Beta on: engage connector mode ONLY for a multilingual plugin we have a
-		// verified adapter for. Today those are WPML and TranslatePress — Polylang
-		// is still "coming soon", so a site running it stays in Standalone (it would
-		// otherwise go dark, since there is no adapter to translate through). When
-		// a Polylang adapter ships and is tested, add it here.
+		// verified adapter for. A site running anything else stays in Standalone —
+		// it would otherwise go dark, since there would be no adapter to translate
+		// through.
 		$detector = self::detector();
-		self::$resolved = ( $detector->is_wpml() || $detector->is_translatepress() )
+		self::$resolved = ( $detector->is_wpml() || $detector->is_translatepress() || $detector->is_polylang() )
 			? self::CONNECTOR
 			: self::STANDALONE;
 

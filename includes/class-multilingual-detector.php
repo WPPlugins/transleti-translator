@@ -36,6 +36,7 @@ if ( ! class_exists( 'Transleti_Multilingual_Detector' ) ) :
 		/** Plugin constants */
 		const PLUGIN_TRP  = 'translatepress';
 		const PLUGIN_WPML = 'wpml';
+		const PLUGIN_PLL  = 'polylang';
 		const PLUGIN_NONE = 'none';
 
 		/** Option key for user preference (which plugin to bridge when both present). */
@@ -64,26 +65,45 @@ if ( ! class_exists( 'Transleti_Multilingual_Detector' ) ) :
 		 * @return string One of PLUGIN_TRP, PLUGIN_WPML, PLUGIN_NONE.
 		 */
 		private function detect() {
-			$trp_available  = class_exists( 'TRP_Translate_Press' );
-			$wpml_available = defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' );
-
-			if ( $trp_available && ! $wpml_available ) {
-				return self::PLUGIN_TRP;
+			$available = array();
+			if ( class_exists( 'TRP_Translate_Press' ) ) {
+				$available[] = self::PLUGIN_TRP;
 			}
-			if ( $wpml_available && ! $trp_available ) {
-				return self::PLUGIN_WPML;
+			if ( defined( 'ICL_SITEPRESS_VERSION' ) && class_exists( 'SitePress' ) ) {
+				$available[] = self::PLUGIN_WPML;
 			}
-
-			// Both available: use stored preference (default WPML — the mature adapter).
-			if ( $trp_available && $wpml_available ) {
-				$pref = get_option( self::OPTION_KEY, self::PLUGIN_WPML );
-				if ( in_array( $pref, array( self::PLUGIN_TRP, self::PLUGIN_WPML ), true ) ) {
-					return $pref;
-				}
-				return self::PLUGIN_WPML;
+			if ( self::polylang_loaded() ) {
+				$available[] = self::PLUGIN_PLL;
 			}
 
-			return self::PLUGIN_NONE;
+			if ( empty( $available ) ) {
+				return self::PLUGIN_NONE;
+			}
+			if ( 1 === count( $available ) ) {
+				return $available[0];
+			}
+
+			// More than one installed: honour the stored preference, falling back to
+			// WPML (the oldest adapter) and then to whatever is actually there.
+			$pref = get_option( self::OPTION_KEY, self::PLUGIN_WPML );
+			if ( in_array( $pref, $available, true ) ) {
+				return $pref;
+			}
+			return in_array( self::PLUGIN_WPML, $available, true ) ? self::PLUGIN_WPML : $available[0];
+		}
+
+		/**
+		 * Is Polylang really running?
+		 *
+		 * Checked through its own API rather than the constant alone: Polylang
+		 * defines POLYLANG_VERSION early but its model (languages, translation
+		 * groups) is only usable once the plugin has booted, and the adapter needs
+		 * the model, not the constant.
+		 *
+		 * @return bool
+		 */
+		private static function polylang_loaded() {
+			return function_exists( 'pll_languages_list' ) && function_exists( 'pll_default_language' );
 		}
 
 		// ------------------------------------------------------------------
@@ -105,6 +125,11 @@ if ( ! class_exists( 'Transleti_Multilingual_Detector' ) ) :
 		/** @return bool */
 		public function is_wpml() {
 			return self::PLUGIN_WPML === $this->active_plugin;
+		}
+
+		/** @return bool */
+		public function is_polylang() {
+			return self::PLUGIN_PLL === $this->active_plugin;
 		}
 
 		/** @return bool */
@@ -132,6 +157,13 @@ if ( ! class_exists( 'Transleti_Multilingual_Detector' ) ) :
 		 * @return string
 		 */
 		public function get_default_language() {
+			if ( $this->is_polylang() ) {
+				// Polylang works in slugs ('en'); the rest of the plugin works in
+				// WP locales ('en_US'), so ask it for the locale directly.
+				$locale = pll_default_language( 'locale' );
+				return $locale ? $locale : get_locale();
+			}
+
 			if ( $this->is_translatepress() ) {
 				$settings = get_option( 'trp_settings', array() );
 				return isset( $settings['default-language'] ) ? $settings['default-language'] : get_locale();
@@ -152,6 +184,11 @@ if ( ! class_exists( 'Transleti_Multilingual_Detector' ) ) :
 		 * @return string
 		 */
 		public function get_current_language() {
+			if ( $this->is_polylang() ) {
+				$slug = function_exists( 'pll_current_language' ) ? pll_current_language( 'locale' ) : '';
+				return $slug ? $slug : $this->get_default_language();
+			}
+
 			if ( $this->is_translatepress() ) {
 				if ( function_exists( 'trp_get_current_language' ) ) {
 					return trp_get_current_language();
@@ -190,6 +227,11 @@ if ( ! class_exists( 'Transleti_Multilingual_Detector' ) ) :
 		 * @return array
 		 */
 		public function get_active_languages() {
+			if ( $this->is_polylang() ) {
+				$locales = pll_languages_list( array( 'fields' => 'locale' ) );
+				return ! empty( $locales ) && is_array( $locales ) ? $locales : array( get_locale() );
+			}
+
 			if ( $this->is_translatepress() ) {
 				$settings = get_option( 'trp_settings', array() );
 				return isset( $settings['translation-languages'] ) ? $settings['translation-languages'] : array( get_locale() );

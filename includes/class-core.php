@@ -252,8 +252,15 @@ class Transleti_Core {
         $detector  = $connector ? Transleti_Mode::detector() : null;
 
         $active = [
-            'transleti_trp_batch_translate'  => $connector && $detector->is_translatepress(),
-            'transleti_wpml_batch_translate' => $connector && $detector->is_wpml(),
+            // Standalone. Its event outlives the switch to connector mode, and
+            // connector mode never instantiates Transleti_Batch_Translator, so the
+            // hook fires every minute with nothing listening. Leaving it out of this
+            // list was the reason a fresh site that had WPML activated AFTER the
+            // plugin kept a phantom transleti_batch_translate in wp-cron.
+            'transleti_batch_translate'          => ! $connector,
+            'transleti_trp_batch_translate'      => $connector && $detector->is_translatepress(),
+            'transleti_wpml_batch_translate'     => $connector && $detector->is_wpml(),
+            'transleti_polylang_batch_translate' => $connector && $detector->is_polylang(),
         ];
 
         foreach ( $active as $hook => $is_active ) {
@@ -305,6 +312,23 @@ class Transleti_Core {
         // dictionary, slugs) on a cron instead of waiting for a visitor to hit an
         // untranslated page. Both routes go through Transleti_Engine_Adapter, so the
         // billing gate applies exactly as in WPML mode.
+        // Polylang connector. Architecturally like WPML — one post per language,
+        // tied together in a translation group — so it duplicates and translates
+        // posts rather than acting as an engine TranslatePress calls into.
+        if ( Transleti_Mode::detector()->is_polylang() ) {
+            $this->components['pll_batch'] = new Transleti_Polylang_Batch_Translator();
+            // SEO gate: serve the "translation in progress" page instead of a
+            // half-translated one, same behaviour as Standalone, WPML and TRP.
+            $this->components['pll_hide']  = new Transleti_Polylang_Hide_Untranslated();
+
+            // Form plugins ship no Polylang glue, so their CPT is not translatable
+            // and every language renders the same, untranslated form — a Spanish
+            // contact page with an English "Submit" button. WPML mode already
+            // handles this (ensure_form_cpts_translatable); this is the sibling.
+            add_filter( 'pll_get_post_types', [ $this, 'pll_add_form_post_types' ], 10, 2 );
+            add_action( 'init', [ $this, 'pll_backfill_form_language' ], 20 );
+        }
+
         if ( Transleti_Mode::detector()->is_translatepress() ) {
             $this->components['trp_batch'] = new Transleti_TRP_Batch_Translator();
             // SEO gate: serve the "translation in progress" 503 page instead of a
@@ -356,9 +380,14 @@ class Transleti_Core {
         // connector's class is never pulled in by the autoloader.
         $premium = $this->get_component( 'premium_worker' );
         if ( $premium ) {
-            $cron_hook = Transleti_Mode::detector()->is_wpml()
-                ? Transleti_WPML_Batch_Translator::CRON_HOOK
-                : Transleti_TRP_Batch_Translator::CRON_HOOK;
+            $detector = Transleti_Mode::detector();
+            if ( $detector->is_wpml() ) {
+                $cron_hook = Transleti_WPML_Batch_Translator::CRON_HOOK;
+            } elseif ( $detector->is_polylang() ) {
+                $cron_hook = Transleti_Polylang_Batch_Translator::CRON_HOOK;
+            } else {
+                $cron_hook = Transleti_TRP_Batch_Translator::CRON_HOOK;
+            }
             // Priority 5, ahead of the connector's own translator (default 10).
             // Both run on the same tick, and the order decides what the page shows:
             // if the translator goes first, it renders the page with whatever was
@@ -387,11 +416,17 @@ class Transleti_Core {
             // Mark known form CPTs translatable in WPML so the engine translates them.
             add_action( 'init', [ $this, 'ensure_form_cpts_translatable' ], 20 );
 
-            // Form plugins (SureForms, etc.) embed a form via a FIXED-id shortcode,
-            // so a translated form would never appear on a secondary-language page —
-            // the shortcode always renders the original. Re-render the shortcode with
-            // the current language's translated form id (falls back to the original
-            // when no translation exists, so untranslated forms are unaffected).
+        }
+
+        // Form plugins (SureForms, etc.) embed a form via a FIXED-id shortcode, so a
+        // translated form would never appear on a secondary-language page — the
+        // shortcode always renders the original. Re-render it with the current
+        // language's form id. Registered for WPML AND Polylang: both duplicate the
+        // form per language, so both need the id swapped at render time. Falls back
+        // to the original when there is no translation, so untranslated forms are
+        // unaffected.
+        $ml = Transleti_Mode::detector();
+        if ( $ml->is_wpml() || $ml->is_polylang() ) {
             add_filter( 'do_shortcode_tag', [ $this, 'remap_form_shortcode' ], 10, 3 );
         }
 
@@ -497,7 +532,7 @@ class Transleti_Core {
      * language. Only sets the option when it is UNSET — an explicit 0 is honoured.
      */
     public function ensure_form_cpts_translatable() {
-        $form_cpts = apply_filters( 'transleti_form_post_types', [ 'sureforms_form' ] );
+        $form_cpts = self::form_post_types();
         $icl       = get_option( 'icl_sitepress_settings' );
         if ( ! is_array( $icl ) ) {
             return;
@@ -518,10 +553,238 @@ class Transleti_Core {
     }
 
     /**
-     * Filter for `do_shortcode_tag`: when a SureForms `[sureforms id="N"]` renders,
-     * re-render it with the current language's translated form. SureForms calls
-     * shortcode_atts() without the shortcode name, so the shortcode_atts_* filter
-     * never fires — intercepting the tag output is the reliable hook.
+     * Filter for Polylang's `pll_get_post_types`: make form CPTs
+     * translatable.
+     *
+     * Uses Polylang's own extension point rather than writing its option, so the
+     * site owner's saved settings are never rewritten behind their back; Polylang
+     * shows types added this way as enabled in its settings screen.
+     *
+     * @param array $types       Post types, keyed by name.
+     * @param bool  $is_settings Whether Polylang is building its settings list.
+     * @return array
+     */
+    public function pll_add_form_post_types( $types, $is_settings = false ) {
+        // No post_type_exists() guard on purpose. Polylang builds (and caches)
+        // this list early, while form plugins register their CPT on `init`, so the
+        // guard was false at exactly the moment it was consulted and the type was
+        // never added. Naming a type that does not exist is harmless — Polylang
+        // only ever intersects this list with real post types.
+        foreach ( self::form_post_types() as $cpt ) {
+            $types[ $cpt ] = $cpt;
+        }
+        return $types;
+    }
+
+    /**
+     * Give existing forms the default language.
+     *
+     * Polylang assigns a language when a post is saved while its type is
+     * translatable — so forms created BEFORE we switched the type on have none,
+     * and a post with no language is invisible to both Polylang and our own
+     * discovery (which queries by `lang`). Without this the fix above only helps
+     * forms created from now on, and the existing contact form stays English.
+     *
+     * Only ever fills a blank; a form the owner has assigned is left alone.
+     */
+    public function pll_backfill_form_language(): void {
+        if ( ! function_exists( 'pll_default_language' ) || ! function_exists( 'pll_set_post_language' ) ) {
+            return;
+        }
+        $default = pll_default_language();
+        if ( ! $default ) {
+            return;
+        }
+        $types = array_filter( self::form_post_types(), 'post_type_exists' );
+        if ( empty( $types ) ) {
+            return;
+        }
+        $ids = get_posts( [
+            'post_type'        => $types,
+            'post_status'      => 'any',
+            'numberposts'      => 50,
+            'fields'           => 'ids',
+            'lang'             => '',
+            'suppress_filters' => false,
+        ] );
+        foreach ( $ids as $id ) {
+            if ( ! pll_get_post_language( $id ) ) {
+                pll_set_post_language( $id, $default );
+            }
+        }
+    }
+
+    /**
+     * Rebuild Elementor's caches for a freshly translated post, and regenerate
+     * its stylesheet straight away instead of leaving that to the first visitor.
+     *
+     * Elementor keeps a per-post stylesheet at uploads/elementor/css/post-N.css
+     * and builds it lazily on render. Translating a page invalidates it (the
+     * markup changed), so it has to go — but until someone loads the page there
+     * is no file for the <link> the page emits, and whoever arrives first sees
+     * the page unstyled. On a translated site that first visitor is usually a
+     * search-engine crawler.
+     *
+     * update() writes the file synchronously, so the window closes here rather
+     * than on someone's screen. It is a no-op for posts Elementor does not own.
+     *
+     * @param int $post_id Translated post.
+     */
+    public static function refresh_elementor_cache( int $post_id ): void {
+        if ( $post_id <= 0 ) {
+            return;
+        }
+
+        delete_post_meta( $post_id, '_elementor_element_cache' );
+        delete_post_meta( $post_id, '_elementor_css' );
+        delete_post_meta( $post_id, '_elementor_page_assets' );
+
+        $css = WP_CONTENT_DIR . '/uploads/elementor/css/post-' . $post_id . '.css';
+        if ( file_exists( $css ) ) {
+            wp_delete_file( $css );
+        }
+
+        // Drop the document Elementor may hold in memory for this request, so the
+        // regeneration below reads the translated content and not the stale copy.
+        if ( class_exists( '\Elementor\Plugin' ) && isset( \Elementor\Plugin::$instance->documents ) ) {
+            \Elementor\Plugin::$instance->documents->get( $post_id, false );
+        }
+
+        clean_post_cache( $post_id );
+
+        // Pre-warm. Wrapped because it renders the document: a broken third-party
+        // widget must not take down the translation run that called us.
+        if ( class_exists( '\Elementor\Core\Files\CSS\Post' ) ) {
+            try {
+                ( new \Elementor\Core\Files\CSS\Post( $post_id ) )->update();
+            } catch ( \Throwable $e ) {
+                transleti_log( '[Transleti] Elementor CSS pre-warm failed for #' . $post_id . ': ' . $e->getMessage() );
+            }
+        }
+    }
+
+    /**
+     * Form shortcodes we can remap, as `shortcode tag => form post type`.
+     *
+     * Only plugins that store each form as a post are listed: the remap works by
+     * swapping one post ID for its translation, so a plugin keeping its forms in
+     * custom tables (Gravity Forms, Fluent Forms, Ninja Forms, Formidable) cannot
+     * be handled this way and is deliberately absent.
+     *
+     * This map is the single source of truth — adding an entry both enables the
+     * remap and makes the post type translatable in WPML (see
+     * ensure_form_cpts_translatable()).
+     *
+     * @return array<string,string>
+     */
+    public static function form_shortcode_map(): array {
+        /**
+         * Filter: form shortcodes to remap to the current language.
+         *
+         * @param array<string,string> $map Shortcode tag => form post type.
+         */
+        return (array) apply_filters( 'transleti_form_shortcodes', [
+            'sureforms'       => 'sureforms_form',
+            'wpforms'         => 'wpforms',
+            'contact-form-7'  => 'wpcf7_contact_form',
+            'forminator_form' => 'forminator_forms',
+            'everest_form'    => 'everest_form',
+        ] );
+    }
+
+    /**
+     * Translate user-facing text that a form plugin keeps in post meta rather than
+     * in the content — the submit button label, the thank-you message and friends.
+     *
+     * Both connector modes copy meta verbatim onto the translated form, so without
+     * this a fully translated form still showed an English "Send" on its button.
+     *
+     * Restricted to form post types and to keys whose NAME says they hold text.
+     * That is deliberate: the very same SureForms form also stores `max-content`,
+     * `left`, `message` and `none` in meta — all configuration that happens to look
+     * like words. A "does the value look like text?" heuristic translates those and
+     * breaks the form, so the rule is the key, never the value.
+     *
+     * @param object $api       Engine adapter exposing translate_batch().
+     * @param int    $source_id Source form post.
+     * @param int    $target_id Translated form post.
+     * @param string $src       Source language code.
+     * @param string $tgt       Target language code.
+     */
+    public static function translate_form_settings_meta( $api, int $source_id, int $target_id, string $src, string $tgt ): void {
+        if ( ! is_object( $api ) || ! method_exists( $api, 'translate_batch' ) ) {
+            return;
+        }
+        if ( ! in_array( get_post_type( $source_id ), self::form_post_types(), true ) ) {
+            return;
+        }
+
+        /**
+         * Filter: meta-key suffixes that mark a value as reader-facing text.
+         *
+         * @param string[] $suffixes
+         */
+        $suffixes = (array) apply_filters( 'transleti_text_meta_suffixes', [
+            '_text', '_message', '_msg', '_label', '_placeholder', '_heading',
+        ] );
+
+        $todo = [];
+        foreach ( (array) get_post_meta( $source_id ) as $key => $values ) {
+            $value = maybe_unserialize( $values[0] ?? '' );
+            if ( ! is_string( $value ) || '' === trim( $value ) || mb_strlen( $value ) > 1000 ) {
+                continue;
+            }
+            foreach ( $suffixes as $suffix ) {
+                if ( substr( $key, -strlen( $suffix ) ) === $suffix ) {
+                    $todo[ $key ] = $value;
+                    break;
+                }
+            }
+        }
+        if ( empty( $todo ) ) {
+            return;
+        }
+
+        $out = $api->translate_batch( $todo, $src, $tgt );
+        if ( ! is_array( $out ) ) {
+            return;
+        }
+        foreach ( $todo as $key => $original ) {
+            $new = isset( $out[ $key ] ) ? trim( (string) $out[ $key ] ) : '';
+            // translate_batch() echoes the original back when the engine dropped a
+            // string; the meta is already a verbatim copy, so skip those.
+            if ( '' !== $new && $new !== $original ) {
+                update_post_meta( $target_id, $key, $new );
+            }
+        }
+    }
+
+    /**
+     * The form post types, derived from form_shortcode_map() so that registering a
+     * shortcode also makes its post type translatable and its settings meta (submit
+     * button label, confirmation message, …) eligible for translation.
+     *
+     * @return string[]
+     */
+    public static function form_post_types(): array {
+        /**
+         * Filter: post types that hold user-built forms.
+         *
+         * @param string[] $types
+         */
+        return array_values( array_unique( (array) apply_filters(
+            'transleti_form_post_types',
+            array_values( self::form_shortcode_map() )
+        ) ) );
+    }
+
+    /**
+     * Filter for `do_shortcode_tag`: when a form shortcode renders, re-render it
+     * with the current language's translated form.
+     *
+     * These plugins call shortcode_atts() without passing the shortcode name, so
+     * the `shortcode_atts_*` filter never fires — intercepting the rendered tag is
+     * the reliable hook.
      *
      * @param string $output Rendered shortcode output.
      * @param string $tag    Shortcode name.
@@ -529,18 +792,97 @@ class Transleti_Core {
      * @return string
      */
     public function remap_form_shortcode( $output, $tag = '', $attr = [] ) {
-        if ( 'sureforms' !== $tag || empty( $attr['id'] ) ) {
+        $map = self::form_shortcode_map();
+        if ( ! isset( $map[ $tag ] ) || ! is_array( $attr ) || empty( $attr['id'] ) ) {
             return $output;
         }
-        $orig = (int) $attr['id'];
-        $tid  = apply_filters( 'wpml_object_id', $orig, 'sureforms_form', true );
-        if ( $tid && (int) $tid !== $orig ) {
-            // The re-rendered shortcode's id is already the current-language form,
-            // so wpml_object_id returns it unchanged and this does not recurse.
-            $show = isset( $attr['show_title'] ) ? ' show_title="' . esc_attr( $attr['show_title'] ) . '"' : '';
-            return do_shortcode( '[sureforms id="' . (int) $tid . '"' . $show . ']' );
+
+        $cpt  = $map[ $tag ];
+        $orig = self::resolve_form_id( $attr['id'], $cpt );
+        if ( ! $orig ) {
+            return $output;
         }
-        return $output;
+
+        if ( Transleti_Mode::detector()->is_polylang() ) {
+            // pll_get_post() returns the form for the language being rendered, or
+            // null/false when that language has no copy yet.
+            $tid = function_exists( 'pll_get_post' ) ? pll_get_post( $orig ) : 0;
+        } else {
+            $tid = apply_filters( 'wpml_object_id', $orig, $cpt, true );
+        }
+        $tid = (int) $tid;
+
+        if ( ! $tid || $tid === $orig ) {
+            return $output;
+        }
+
+        // Belt and braces against a mapping that points back at itself through a
+        // third form: the re-rendered tag carries the current-language ID, so the
+        // second pass normally resolves to itself and stops, but a broken
+        // translation group must not spin the renderer.
+        static $active = [];
+        $fuse = $tag . ':' . $orig;
+        if ( isset( $active[ $fuse ] ) ) {
+            return $output;
+        }
+        $active[ $fuse ] = true;
+
+        $rebuilt = '[' . $tag;
+        foreach ( $attr as $key => $value ) {
+            if ( is_int( $key ) ) {
+                $rebuilt .= ' ' . (string) $value;
+                continue;
+            }
+            $value    = ( 'id' === $key ) ? (string) $tid : (string) $value;
+            $rebuilt .= ' ' . $key . '="' . esc_attr( $value ) . '"';
+        }
+        $rebuilt .= ']';
+
+        $rendered = do_shortcode( $rebuilt );
+        unset( $active[ $fuse ] );
+
+        return $rendered;
+    }
+
+    /**
+     * Turn a form shortcode's `id` attribute into a post ID.
+     *
+     * Contact Form 7 5.8+ writes a hash instead of the numeric ID
+     * (`[contact-form-7 id="a1b2c3d" …]`) and keeps it in the `_hash` meta, so a
+     * non-numeric id is looked up there before giving up.
+     *
+     * @param mixed  $raw Raw `id` attribute.
+     * @param string $cpt Form post type.
+     * @return int Post ID, or 0 when it cannot be resolved.
+     */
+    private static function resolve_form_id( $raw, string $cpt ): int {
+        $raw = is_scalar( $raw ) ? (string) $raw : '';
+        if ( '' === $raw ) {
+            return 0;
+        }
+        if ( ctype_digit( $raw ) ) {
+            return (int) $raw;
+        }
+
+        static $hashes = [];
+        $key = $cpt . ':' . $raw;
+        if ( isset( $hashes[ $key ] ) ) {
+            return $hashes[ $key ];
+        }
+
+        $found = get_posts( [
+            'post_type'        => $cpt,
+            'post_status'      => 'any',
+            'numberposts'      => 1,
+            'fields'           => 'ids',
+            'meta_key'         => '_hash',
+            'meta_value'       => $raw,
+            'suppress_filters' => true,
+            'no_found_rows'    => true,
+        ] );
+
+        $hashes[ $key ] = empty( $found ) ? 0 : (int) $found[0];
+        return $hashes[ $key ];
     }
 
     /**

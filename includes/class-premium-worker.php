@@ -1017,12 +1017,12 @@ class Transleti_Premium_Worker {
             return;
         }
 
-        if ( $detector->is_wpml() ) {
-            // WPML stores translations as duplicated posts and menu items, not as
-            // per-string rows, so there is nothing to overwrite one string at a
-            // time. Instead we note the language and, once the batch is written,
-            // ask WPML to re-translate the home — which routes back through the
-            // adapter and now gets the premium text.
+        // WPML and Polylang both store translations as duplicated posts and menu
+        // items, not as per-string rows, so there is nothing to overwrite one
+        // string at a time. Note the language instead and, once the batch is
+        // written, ask them to re-translate the home — which routes back through
+        // the adapter and now gets the premium text.
+        if ( $detector->is_wpml() || $detector->is_polylang() ) {
             $touched[ $lang ] = true;
         }
     }
@@ -1105,6 +1105,42 @@ class Transleti_Premium_Worker {
         if ( $detector->is_wpml() ) {
             $this->flag_wpml_home_for_retranslation();
             $this->refresh_wpml_menu_labels( $langs );
+            return;
+        }
+
+        if ( $detector->is_polylang() ) {
+            $this->flag_polylang_home_for_retranslation();
+        }
+    }
+
+    /**
+     * Ask the Polylang connector to redo the home now that premium text exists.
+     *
+     * Marking the source stale is all that is needed: the batch translator's
+     * re-translation phase picks it up on the next tick and runs it back through
+     * Transleti_Engine_Adapter, which now serves the premium strings for the
+     * home, its SEO fields and the menu labels that came from it.
+     */
+    private function flag_polylang_home_for_retranslation(): void {
+        if ( ! function_exists( 'pll_get_post_translations' ) ) {
+            return;
+        }
+        $front = (int) get_option( 'page_on_front' );
+        if ( ! $front ) {
+            return;
+        }
+        update_post_meta( $front, '_transleti_pll_stale', 1 );
+        // The re-translation phase is gated by a content hash; clearing it makes
+        // the home eligible again without the owner having to edit the page.
+        delete_post_meta( $front, Transleti_Polylang_Translator::SOURCE_HASH_META );
+
+        // Menus are rebuilt from the source labels, so dropping the stored
+        // per-language mapping makes the next tick regenerate them with the
+        // premium wording instead of leaving the first-pass text in place.
+        $options = get_option( 'polylang', [] );
+        if ( isset( $options['nav_menus'] ) ) {
+            unset( $options['nav_menus'] );
+            update_option( 'polylang', $options );
         }
     }
 

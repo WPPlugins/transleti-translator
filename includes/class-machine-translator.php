@@ -80,7 +80,14 @@ class Transleti_Machine_Translator {
         // Protect special content and prepare for API
         $protected = [];
         $texts_for_api = [];
+        $shouting      = [];
         foreach ( $strings as $key => $string ) {
+            // ALL-CAPS phrases defeat the engine (see is_shouting()). Send it
+            // sentence case and shout the result back afterwards.
+            $shouting[ $key ] = $this->is_shouting( $string );
+            if ( $shouting[ $key ] ) {
+                $string = $this->unshout( $string );
+            }
             $p = $this->protect_special_content( $string, $target_iso );
             $protected[ $key ] = $p;
             $texts_for_api[ $key ] = $p['text'];
@@ -100,6 +107,16 @@ class Transleti_Machine_Translator {
                 foreach ( $batch_results as $i => $translated ) {
                     $original_key    = $chunk_keys[ $i ];
                     $original_string = $strings[ $original_key ] ?? '';
+
+                    // Shout it back BEFORE restoring: at this point the string
+                    // still carries the placeholders, so the do-not-translate
+                    // words, shortcodes and entities are not in it yet and cannot
+                    // be uppercased. Doing this after restore would turn
+                    // "TransLeti" into "TRANSLETI" and "[shortcode]" into
+                    // "[SHORTCODE]", which breaks the shortcode outright.
+                    if ( ! empty( $shouting[ $original_key ] ) ) {
+                        $translated = mb_strtoupper( $translated, 'UTF-8' );
+                    }
 
                     // Restore protected content
                     $translated = $this->restore_special_content( $translated, $protected[ $original_key ] );
@@ -156,6 +173,36 @@ class Transleti_Machine_Translator {
         $results = Transleti_Regional_Dictionary::apply_array( $results, $target_lang );
 
         return $results;
+    }
+
+    /**
+     * Is this a multi-word ALL-CAPS phrase?
+     *
+     * Buttons and headings are routinely written in caps (or the design shouts
+     * them and the author typed them that way), and the engine handles them
+     * badly: measured against LibreTranslate en→es, "READ MORE", "ADD TO CART"
+     * and "LEARN MORE" came back untranslated, and "SEND NOW" came back as
+     * "PASA AHORA" — wrong. Sentence case gave "LEER MÁS", "AÑADIR AL CARRITO",
+     * "MÁS INFORMACIÓN" and "ENVÍA AHORA".
+     *
+     * Deliberately limited to phrases with whitespace. Single all-caps words are
+     * usually acronyms (SEO, API, PDF, IVA — all measured identical either way),
+     * and lowercasing a short one risks turning it into a common word the engine
+     * would then happily translate ("IT" → "it" → "él").
+     */
+    private function is_shouting( string $text ): bool {
+        if ( ! preg_match( '/\s/u', trim( $text ) ) ) {
+            return false;
+        }
+        // At least two cased letters, and not one lowercase letter anywhere.
+        return (bool) preg_match( '/\p{Lu}[\s\S]*\p{Lu}/u', $text )
+            && ! preg_match( '/\p{Ll}/u', $text );
+    }
+
+    /** Sentence case, which measured as well as title case and reads naturally. */
+    private function unshout( string $text ): string {
+        return mb_strtoupper( mb_substr( $text, 0, 1, 'UTF-8' ), 'UTF-8' )
+             . mb_strtolower( mb_substr( $text, 1, null, 'UTF-8' ), 'UTF-8' );
     }
 
     /**
@@ -596,6 +643,18 @@ class Transleti_Machine_Translator {
         //     word on restore, guaranteeing the right term every time instead
         //     of trusting the model. Plurals are matched before singulars via
         //     longest-key-first ordering in get_glossary().
+        // 1a. UI microcopy: the whole string is a button label we know the engine
+        //     gets wrong for this language. Exact match only — see get_ui_glossary().
+        if ( $target_iso !== '' ) {
+            $ui_terms = $this->get_ui_glossary( $target_iso );
+            $label    = mb_strtolower( trim( $protected['text'] ), 'UTF-8' );
+            if ( isset( $ui_terms[ $label ] ) ) {
+                $protected['glossary']['GLPH0'] = $ui_terms[ $label ];
+                $protected['text']              = 'GLPH0';
+                return $protected;
+            }
+        }
+
         if ( $target_iso !== '' ) {
             $glossary = $this->get_glossary( $target_iso );
             if ( ! empty( $glossary ) ) {
@@ -638,7 +697,16 @@ class Transleti_Machine_Translator {
             // Email addresses
             '/[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}/',
             // WordPress shortcodes: [foo] [/foo] [foo attr="x"] [foo /] [foo attr="x" /]
-            '/\[\/?[a-zA-Z_][\w-]*(?:\s+[^\[\]]*)?\/?\]/',
+            // Brace placeholders: {cart_total}, {{post_title}}, {site.name}. Themes
+            // and page builders use these as runtime tokens; the engine happily
+            // "translates" the words inside and turns the underscores into spaces
+            // ("{cart_total_currency_symbol}" came back as "{cart total currency
+            // symbol}"), which silently breaks the token wherever it is printed.
+            '/\{\{[a-zA-Z_][\w.:-]{0,80}\}\}|\{[a-zA-Z_][\w.:-]{0,80}\}/',
+            // The `\*?` is Contact Form 7: it marks a required field as
+            // `[text* your-name …]`. Without it the tag did not match, so the engine
+            // translated the field name and broke the form.
+            '/\[\/?[a-zA-Z_][\w-]*\*?(?:\s+[^\[\]]*)?\/?\]/',
             // Double-percent placeholders: %%post_title%%, %%sitename%% (Yoast, SEOPress, AIOSEO)
             '/%%[a-zA-Z_][\w-]*%%/',
             // printf positional with type: %1$s, %2$d, %10$1.2f (must run before %word% and %s)
@@ -908,6 +976,54 @@ class Transleti_Machine_Translator {
      * Returned longest source-term first so plurals ("cookies") are matched
      * and replaced before singulars ("cookie").
      */
+    /**
+     * Forced translations for UI microcopy — applied ONLY when the whole string
+     * is the label, never to an occurrence inside a sentence.
+     *
+     * Button text is where the engine is weakest and where a miss is most
+     * visible: a contact page whose button still reads "Submit" looks
+     * untranslated however good the rest of the page is.
+     *
+     * Every entry was MEASURED against the live engine, never guessed. The first
+     * six came back echoed (untranslated) for that language; the two German ones
+     * came back translated but wrong — "Send" → "Bitte" ("please") and "Submit"
+     * → "Einreichung", a noun where a button needs an imperative. Terms the
+     * engine already handles are deliberately absent: an entry blocks the model
+     * for that word, so adding one where it is not needed can only do harm.
+     * Danish and Norwegian "Send" echo because "Send" IS correct in both, so
+     * they are not listed.
+     *
+     * Whole-string only, and this is the important part. Forcing these inside
+     * prose wrecks the grammar around them — measured: "Send us an email" became
+     * "Senden uns eine E-Mail" (missing "Sie") and "Please submit the contact
+     * form" became "Por favor Enviar el formulario de contacto". The model can
+     * inflect a verb it translates itself; it cannot inflect a placeholder.
+     */
+    private function get_ui_glossary( string $target_iso ): array {
+        $map = [
+            'es' => [ 'submit' => 'Enviar' ],
+            'pl' => [ 'subscribe' => 'Subskrybuj' ],
+            'ar' => [
+                'submit'    => 'إرسال',
+                'subscribe' => 'اشترك',
+            ],
+            'tr' => [ 'sign up' => 'Kaydol' ],
+            'hi' => [ 'read more' => 'और पढ़ें' ],
+            'de' => [
+                'submit' => 'Absenden',
+                'send'   => 'Senden',
+            ],
+        ];
+
+        /**
+         * Filter: extend or override the whole-string UI glossary.
+         *
+         * @param array  $terms      [ lowercase source label => target label ].
+         * @param string $target_iso Target ISO base (e.g. 'es').
+         */
+        return (array) apply_filters( 'transleti_ui_glossary', $map[ $target_iso ] ?? [], $target_iso );
+    }
+
     private function get_glossary( string $target_iso ): array {
         static $cache = [];
         if ( isset( $cache[ $target_iso ] ) ) {
@@ -961,7 +1077,8 @@ class Transleti_Machine_Translator {
             '/%[a-zA-Z_][\w-]*%/',                        // %placeholder%
             '/\{\{\{\s*[a-zA-Z_][\w.-]*\s*\}\}\}/',     // {{{var}}}
             '/\{\{\s*[a-zA-Z_][\w.-]*\s*\}\}/',          // {{var}}
-            '/\[\/?[a-zA-Z_][\w-]*(?:\s+[^\[\]]*)?\/?\]/', // [shortcode] [/foo] [foo attr="x"]
+            '/\[\/?[a-zA-Z_][\w-]*\*?(?:\s+[^\[\]]*)?\/?\]/', // [shortcode] [/foo] [foo attr="x"] [text* cf7]
+            '/\{\{[a-zA-Z_][\w.:-]{0,80}\}\}|\{[a-zA-Z_][\w.:-]{0,80}\}/', // {token} {{token}}
         ];
 
         // Strip RSS/feed CDATA wrappers before counting. <![CDATA[News]]>

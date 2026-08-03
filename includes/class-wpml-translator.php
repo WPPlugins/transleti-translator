@@ -611,6 +611,13 @@ class Transleti_WPML_Translator {
                 update_post_meta($translated_id, $meta_key, $meta_value);
             }
 
+            // Form plugins keep the submit button label and the confirmation
+            // message in post meta, which WPML duplicates verbatim — translate them
+            // too, or a fully translated form still says "Send".
+            Transleti_Core::translate_form_settings_meta(
+                $this->api, $post_id, $translated_id, $source_code, $target_code
+            );
+
             // Store auto-translated segments for manual edit detection
             if (!empty($this->last_auto_segments)) {
                 update_post_meta($translated_id, '_transleti_auto_segments', wp_json_encode($this->last_auto_segments));
@@ -1203,11 +1210,18 @@ class Transleti_WPML_Translator {
              WHERE p.post_type = %s
                AND p.post_status = 'publish'
                AND t.language_code = %s
-               AND t.element_id NOT IN (
-                   SELECT t2.element_id FROM {$wpdb->prefix}icl_translations t2
-                   INNER JOIN {$wpdb->prefix}icl_translations t3
-                       ON t3.trid = t2.trid AND t3.language_code = %s
-                   WHERE t2.language_code = %s
+               -- Does THIS translation group already have the target language?
+               -- Asked through the outer row trid on purpose. The previous version
+               -- built a list of element_ids that had a translation and excluded
+               -- them with NOT IN, but element_id is only unique WITHIN an
+               -- element_type: post 1, category 1, comment 1 and package_block 1 all
+               -- coexist. The translated Uncategorized category (element_id 1) put 1
+               -- into that exclusion list, so post 1 was invisible to discovery
+               -- permanently and silently. Any post whose id collided with a
+               -- translated term hit the same wall.
+               AND NOT EXISTS (
+                   SELECT 1 FROM {$wpdb->prefix}icl_translations tt
+                   WHERE tt.trid = t.trid AND tt.language_code = %s
                )
                AND NOT EXISTS (
                    SELECT 1 FROM {$wpdb->postmeta} pmatt
@@ -1219,7 +1233,6 @@ class Transleti_WPML_Translator {
             $post_type,
             $source_lang,
             $wpml_target,
-            $source_lang,
             $attempts_key,
             self::MAX_POST_ATTEMPTS,
             $limit
@@ -1252,7 +1265,7 @@ class Transleti_WPML_Translator {
             "SELECT p_orig.ID
              FROM {$wpdb->prefix}icl_translations t_orig
              INNER JOIN {$wpdb->prefix}icl_translations t_trans
-                ON t_trans.trid = t_orig.trid AND t_trans.language_code = %s
+                ON t_trans.trid = t_orig.trid AND t_trans.element_type = t_orig.element_type AND t_trans.language_code = %s
              INNER JOIN {$wpdb->posts} p_orig
                 ON p_orig.ID = t_orig.element_id AND p_orig.post_status = 'publish'
              INNER JOIN {$wpdb->posts} p_trans
@@ -1412,7 +1425,7 @@ class Transleti_WPML_Translator {
                 p_orig.post_title as title
              FROM {$wpdb->prefix}icl_translations t_orig
              INNER JOIN {$wpdb->prefix}icl_translations t_trans
-                ON t_trans.trid = t_orig.trid
+                ON t_trans.trid = t_orig.trid AND t_trans.element_type = t_orig.element_type
                 AND t_trans.language_code = %s
              INNER JOIN {$wpdb->posts} p_orig
                 ON p_orig.ID = t_orig.element_id
@@ -1506,7 +1519,7 @@ class Transleti_WPML_Translator {
                  INNER JOIN {$wpdb->terms} term ON term.term_id = t_orig.element_id
                  INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_id = term.term_id AND tt.taxonomy = %s
                  LEFT JOIN {$wpdb->prefix}icl_translations t_trans
-                    ON t_trans.trid = t_orig.trid
+                    ON t_trans.trid = t_orig.trid AND t_trans.element_type = t_orig.element_type
                     AND t_trans.language_code = %s
                  WHERE t_orig.language_code = %s
                    AND t_orig.element_type = %s
@@ -1542,7 +1555,7 @@ class Transleti_WPML_Translator {
                  INNER JOIN {$wpdb->terms} term_orig ON term_orig.term_id = t_orig.element_id
                  INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_id = term_orig.term_id AND tt.taxonomy = %s
                  INNER JOIN {$wpdb->prefix}icl_translations t_trans
-                    ON t_trans.trid = t_orig.trid
+                    ON t_trans.trid = t_orig.trid AND t_trans.element_type = t_orig.element_type
                     AND t_trans.language_code = %s
                  INNER JOIN {$wpdb->terms} term_trans ON term_trans.term_id = t_trans.element_id
                  LEFT JOIN {$wpdb->termmeta} tm_fin
@@ -1869,7 +1882,7 @@ class Transleti_WPML_Translator {
                 p_orig.post_title as title
              FROM {$wpdb->prefix}icl_translations t_orig
              INNER JOIN {$wpdb->prefix}icl_translations t_trans
-                ON t_trans.trid = t_orig.trid
+                ON t_trans.trid = t_orig.trid AND t_trans.element_type = t_orig.element_type
                 AND t_trans.language_code = %s
              INNER JOIN {$wpdb->posts} p_orig
                 ON p_orig.ID = t_orig.element_id
@@ -1935,7 +1948,7 @@ class Transleti_WPML_Translator {
             "SELECT p_orig.ID as original_id, p_trans.ID as translated_id
              FROM {$wpdb->prefix}icl_translations t_orig
              INNER JOIN {$wpdb->prefix}icl_translations t_trans
-                ON t_trans.trid = t_orig.trid AND t_trans.language_code = %s
+                ON t_trans.trid = t_orig.trid AND t_trans.element_type = t_orig.element_type AND t_trans.language_code = %s
              INNER JOIN {$wpdb->posts} p_orig
                 ON p_orig.ID = t_orig.element_id AND p_orig.post_status = 'publish'
              INNER JOIN {$wpdb->posts} p_trans
@@ -2501,29 +2514,9 @@ class Transleti_WPML_Translator {
      *
      * @param int $post_id Translated post.
      */
+    /** Invalidate and immediately rebuild Elementor's caches. Shared with Polylang mode. */
     private function clear_elementor_cache($post_id) {
-        $post_id = (int) $post_id;
-        if ($post_id <= 0) {
-            return;
-        }
-
-        delete_post_meta($post_id, '_elementor_element_cache');
-        delete_post_meta($post_id, '_elementor_css');
-        delete_post_meta($post_id, '_elementor_page_assets');
-
-        // Remove the compiled CSS file so Elementor rebuilds it on next render.
-        $css = WP_CONTENT_DIR . '/uploads/elementor/css/post-' . $post_id . '.css';
-        if (file_exists($css)) {
-            wp_delete_file($css);
-        }
-
-        // If Elementor is loaded, let it forget the document it may have cached
-        // in memory for this request as well.
-        if (class_exists('\Elementor\Plugin') && isset(\Elementor\Plugin::$instance->documents)) {
-            \Elementor\Plugin::$instance->documents->get($post_id, false);
-        }
-
-        clean_post_cache($post_id);
+        Transleti_Core::refresh_elementor_cache((int) $post_id);
     }
 
     /**

@@ -1,10 +1,10 @@
 === Transleti Translator – Multilingual & Automatic Translation ===
 Contributors: transleti, grupobouso
-Tags: translation, multilingual, translatepress, woocommerce, wpml
+Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.41
+Stable tag: 1.9.42
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -27,13 +27,15 @@ Transleti Translator handles posts, pages, custom post types, WooCommerce produc
 
 * **Free GPL plugin** — fully functional in manual mode without any external connection or paid service.
 * **Visual translation editor** — open any front-end page in an editor frame, click on any string (titles, paragraphs, menu items, buttons, image alts) and edit its translation in a side panel with live preview.
+* **Nothing goes live half-translated** — a page only becomes available in a new language once its content, title and SEO description are ready. Until then visitors and search engines get a "translation in progress" response instead of a page that is still half in the source language, so nothing broken ever gets indexed.
+* **Keeps your site translated on its own** — publish a post and it gets translated in the background, in every language. Edit it later and the translations follow. No queue to launch, no per-post action, nothing to remember.
 * **Manual translation editor** — review and refine translations directly in the WordPress post editor for every language.
 * **Optional unlimited automatic translation** — flat-rate Transleti API subscription with a 14-day money-back guarantee. If you do not keep the subscription, the API stops and the plugin keeps working in manual mode.
 * **Parallel translation** (API mode) — requests fan out to every target language simultaneously. A site with 10 languages translates in roughly the same time as a site with 1.
 * **Built on open source** — the plugin itself is GPL, fully auditable, no proprietary lock-in.
 * **Theme &amp; builder-agnostic** — works out of the box with Elementor, Divi, Gutenberg, classic editor, GeneratePress and any standards-compliant theme.
 * **WooCommerce ready** — translates product titles, descriptions, attributes and variations. Also supported in Connector Mode (with WooCommerce Multilingual & Multicurrency when running behind WPML).
-* **Connector Mode for WPML and TranslatePress** — already using one of them? Keep it in charge of your languages, URLs, switcher and stored translations, and let Transleti act purely as the automatic translation engine behind it. Detected and enabled automatically; no double language switching or duplicate URLs. (Polylang support is coming soon.)
+* **Connector Mode for WPML, Polylang and TranslatePress** — already using one of them? Keep it in charge of your languages, URLs, switcher and stored translations, and let Transleti act purely as the automatic translation engine behind it. Detected and enabled automatically; no double language switching or duplicate URLs.
 
 = Key features =
 
@@ -105,9 +107,9 @@ Yes. Translation requests for every target language are fanned out in parallel, 
 
 Yes. Product titles, descriptions, short descriptions, attributes and variations are all translated automatically. When you run in WPML Connector Mode, install the free **WooCommerce Multilingual & Multicurrency (WCML)** add-on so WPML registers products, categories and tags as translatable — the plugin then feeds those translations automatically, and each shop only shows the products for the language being viewed.
 
-= I already use WPML or TranslatePress. Can I use Transleti just as the translation engine? =
+= I already use WPML, Polylang or TranslatePress. Can I use Transleti just as the translation engine? =
 
-Yes. When WPML or TranslatePress is active, Transleti automatically switches to **Connector Mode**: your multilingual plugin stays in charge of languages, URLs, the language switcher and the stored translations, and Transleti works purely as the machine-translation engine behind it — no duplicate switchers or URLs. You can force plain Standalone mode from the Connector tab if you prefer Transleti to manage languages itself. Polylang support is coming soon.
+Yes. When WPML, Polylang or TranslatePress is active, Transleti automatically switches to **Connector Mode**: your multilingual plugin stays in charge of languages, URLs, the language switcher and the stored translations, and Transleti works purely as the machine-translation engine behind it — no duplicate switchers or URLs. You can force plain Standalone mode from the Connector tab if you prefer Transleti to manage languages itself.
 
 **With WPML** it translates your posts, pages, custom post types, WooCommerce products (with WooCommerce Multilingual & Multicurrency), taxonomy terms, menus, slugs, SEO meta and interface strings into every language you have set up.
 
@@ -120,6 +122,12 @@ Yes. Elementor pages translate the underlying `_elementor_data` JSON; Divi pages
 = Will Google index the translated pages correctly? =
 
 Yes. The plugin emits a separate `<url>` element per language in the sitemap (the format Google explicitly documents), with bidirectional hreflang and `x-default`. It also outputs `<link rel="alternate" hreflang="...">` tags in the HTML head.
+
+It also protects you from the opposite problem: a page that is only partly translated. Until the content, the title and the meta description are ready in that language, the page returns a temporary "translation in progress" response instead of a half-English page — so Google never indexes a broken version and has nothing to de-index later.
+
+= Does it cost more if I publish a lot of content? =
+
+No. The subscription is flat-rate: the same price whether you publish one post a month or twenty a day, in one language or in all 49. There is no per-word, per-character or per-API-call billing, and no credits to top up. Sites with continuous publishing are exactly what it is built for.
 
 = Can I edit translations manually? =
 
@@ -155,9 +163,22 @@ No personal data of site visitors is sent to the service. Only the text content 
 7. Images — replace logos, infographics or any image with a localized version per language.
 8. Support — send a diagnostic report to Transleti with environment info, plugin settings and recent debug log lines.
 9. Visual Editor — click any text on the front-end and translate it from a live side panel.
-10. Connector Mode — when WPML or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
+10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+
+= 1.9.42 =
+* New: **Connector Mode now supports Polylang.** If your site already runs Polylang, Transleti works as its automatic translation engine — Polylang keeps languages, URLs, the switcher and the stored translations, and Transleti fills them in. Posts, pages, custom post types, categories and tags, SEO titles and descriptions, interface strings and navigation menus are all covered, with the same per-language progress panel and the same "translation in progress" page the other modes use. Detected and enabled automatically.
+* New: **your blog index and category, tag, author and date archives are no longer served in the source language.** Until a language had something translated, those pages showed the original text to every visitor — and they are usually the first pages a search engine crawls. They now return the same "translation in progress" page as the rest of the site, and open on their own as soon as the first translation is ready.
+* Fix: **buttons and headings written in capitals came back untranslated, or wrong.** The translation engine handles shouted text badly: "READ MORE", "ADD TO CART" and "LEARN MORE" were returned unchanged, and "SEND NOW" came back as an unrelated phrase. Capitalised text is now translated as a normal sentence and shouted back afterwards, so it reads correctly and still looks the way your theme designed it.
+* Fix: some common button labels are now guaranteed correct in the languages where the engine got them wrong — a Spanish contact form no longer says "Submit", and a German one no longer says "Bitte" where it should say "Senden". Only the words that were actually mistranslated are overridden, so everything the engine already gets right is left alone.
+* Fix: **the submit button and confirmation message of your forms stayed in the source language** even when the rest of the form was translated, because those texts live in the form's settings rather than its content. They are translated now, and support was widened from SureForms to WPForms, Contact Form 7, Forminator and Everest Forms.
+* Fix: Contact Form 7 field tags such as `[text* your-name]` were not recognised as code and could be altered by the engine, which breaks the form. They are now protected like any other shortcode.
+* Fix: placeholders written in braces — `{cart_total}`, `{{post_title}}` and similar tokens used by themes and page builders — were translated word by word and stopped working. They are now left untouched.
+* Fix (WPML): **some posts were never translated, and nothing said so.** A post whose ID happened to match that of an already translated category, tag or comment was skipped by the search for pending work, silently and permanently. The progress bar sitting just short of 100% was the only clue.
+* Fix (WPML): the progress bar could show a green 100% on a site where nothing had been translated at all, because posts still waiting to be duplicated were left out of the count. It now reports real progress from the first run.
+* Fix: **Elementor pages could appear unstyled the first time they were opened after being translated.** Translating a page invalidates its stylesheet, and Elementor only rebuilt it when someone loaded the page — so the first visitor, often a search engine, got the page without its design. The stylesheet is now rebuilt as soon as the translation is written.
+* Fix: switching to Connector Mode left the Standalone background task scheduled, running every minute with nothing to do. It is now removed automatically.
 
 = 1.9.41 =
 * Fix: **words in your "Do not translate" list were still being altered in Vietnamese, Thai and Urdu.** The protection worked by hiding each word behind a marker while the sentence was translated, and for those languages the engine rewrote the marker itself, so the word could no longer be put back — brand names came out garbled or replaced by leftover characters. The marker was changed for one those engines never touch, verified across every supported language. Brand names, product names and email addresses now survive in all of them.

@@ -28,6 +28,12 @@ if (!defined('ABSPATH')) {
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching
+// Every query below interpolates only WPML's fixed table names (built from
+// $wpdb->prefix); a table name cannot be a prepared placeholder, and no user
+// input reaches the SQL — all values go through $wpdb->prepare(). Disabled at
+// file level ON PURPOSE: a local disable/enable pair would re-enable the sniff
+// for the REST of the file, which is what flagged the queries further down.
+// phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 class Transleti_WPML_Hide_Untranslated {
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound, WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
@@ -157,9 +163,6 @@ class Transleti_WPML_Hide_Untranslated {
         // WPML freshly installed (or its tables wiped): nothing to check against.
         // Return "ready" so a site mid-setup is never held at a 503 by us — WPML
         // itself is not serving translations yet either.
-        // $icl is the WP table prefix plus a fixed WPML table name — no user input,
-        // and a table name cannot be a prepared placeholder.
-        // phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter
         $icl = $wpdb->prefix . 'icl_translations';
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $icl)) !== $icl) {
             return true;
@@ -175,7 +178,6 @@ class Transleti_WPML_Hide_Untranslated {
             $lang,
             'post_%'
         ));
-        // phpcs:enable PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         $ready = $count > 0;
         set_transient($key, $ready ? 'yes' : 'no', MINUTE_IN_SECONDS);
@@ -412,7 +414,15 @@ class Transleti_WPML_Hide_Untranslated {
      * @param string  $current_lang Current WPML language code (e.g., 'es')
      * @param string  $default_lang Default WPML language code (e.g., 'en')
      */
-    private function render_pending_page($post, $current_lang, $default_lang) {
+    /**
+     * Render the "translation in progress" page.
+     *
+     * Shared with the Polylang connector: the page itself has nothing to do with
+     * WPML — same markup, same 503 + Retry-After, same UI strings in 16 languages
+     * — so both gates render it from here instead of keeping two copies that
+     * would drift apart.
+     */
+    public static function render_pending_page($post, $current_lang, $default_lang) {
         // Clear any output buffers
         while (ob_get_level() > 0) {
             ob_end_clean();
@@ -434,13 +444,13 @@ class Transleti_WPML_Hide_Untranslated {
         do_action('wpml_switch_language', $current_lang);
 
         // Language display names
-        $lang_names = $this->get_language_names();
+        $lang_names = self::get_language_names();
         $current_lang_name = isset($lang_names[$current_lang]) ? $lang_names[$current_lang] : strtoupper($current_lang);
         $default_lang_name = isset($lang_names[$default_lang]) ? $lang_names[$default_lang] : strtoupper($default_lang);
 
         // Get translated UI strings for the pending page
         $lang_prefix = strtolower(substr($current_lang, 0, 2));
-        $translations = $this->get_ui_translations();
+        $translations = self::get_ui_translations();
         $strings = isset($translations[$lang_prefix]) ? $translations[$lang_prefix] : $translations['en'];
 
         $title       = $strings['title'];
@@ -494,7 +504,7 @@ class Transleti_WPML_Hide_Untranslated {
      *
      * @return array Language code => display name
      */
-    private function get_language_names() {
+    public static function get_language_names() {
         return apply_filters('transleti_language_names', array(
             'en' => 'English',
             'es' => 'Español',
@@ -536,7 +546,7 @@ class Transleti_WPML_Hide_Untranslated {
      *
      * @return array Language prefix => translated strings
      */
-    private function get_ui_translations() {
+    public static function get_ui_translations() {
         return apply_filters('transleti_pending_page_translations', array(
             'en' => array(
                 'title' => 'Page Not Yet Available',

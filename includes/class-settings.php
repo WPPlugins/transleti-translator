@@ -354,7 +354,7 @@ class Transleti_Settings {
             'polylang' => [
                 'label'     => 'Polylang',
                 'active'    => ( defined( 'POLYLANG_VERSION' ) || function_exists( 'pll_the_languages' ) ),
-                'supported' => false,
+                'supported' => true,
             ],
         ];
     }
@@ -393,7 +393,7 @@ class Transleti_Settings {
         } elseif ( 'reset' === $notice ) {
             echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'All translations cleared. The plugin will re-translate everything automatically on the next cron run.', 'transleti-translator' ) . '</p></div>';
         } elseif ( 'needplugin' === $notice ) {
-            echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Connector mode needs a supported multilingual plugin (WPML or TranslatePress) installed and active. Nothing was enabled.', 'transleti-translator' ) . '</p></div>';
+            echo '<div class="notice notice-error is-dismissible"><p>' . esc_html__( 'Connector mode needs a supported multilingual plugin (WPML, Polylang or TranslatePress) installed and active. Nothing was enabled.', 'transleti-translator' ) . '</p></div>';
         }
         ?>
         <h3 class="transleti-section-title"><?php esc_html_e( 'Connector Mode', 'transleti-translator' ); ?></h3>
@@ -468,7 +468,7 @@ class Transleti_Settings {
                     <td>
                         <label>
                             <input type="checkbox" name="connector_enabled" value="1" <?php checked( $enabled ); ?> />
-                            <?php esc_html_e( 'Automatically switch to Connector Mode when WPML or TranslatePress is active', 'transleti-translator' ); ?>
+                            <?php esc_html_e( 'Automatically switch to Connector Mode when WPML, Polylang or TranslatePress is active', 'transleti-translator' ); ?>
                         </label>
                         <p class="description"><?php esc_html_e( 'Recommended. While your multilingual plugin is active, Transleti stops managing languages on its own and only feeds it translations — avoiding conflicts. Unchecking this forces Standalone mode and deactivates that plugin to prevent conflicts; its data is kept and reactivating it returns to Connector Mode.', 'transleti-translator' ); ?></p>
                     </td>
@@ -662,6 +662,78 @@ class Transleti_Settings {
      *
      * @return array{total:int,completed:int,remaining:int,running:bool,per_language:array}
      */
+    /**
+     * Translated vs translatable content per Polylang target language.
+     *
+     * Counts what the site owner can actually see on the front end: published
+     * source posts of the protected types, and how many of those already have a
+     * translation carrying our marker. A Polylang duplicate created by hand (or
+     * by Polylang itself) without the marker is deliberately counted as pending,
+     * because it still holds the source language.
+     *
+     * @return array{total:int,completed:int,remaining:int,running:bool,per_language:array}
+     */
+    private function compute_polylang_coverage(): array {
+        $result = [
+            'total'        => 0,
+            'completed'    => 0,
+            'remaining'    => 0,
+            'running'      => (bool) get_transient( 'transleti_pll_batch_lock' ),
+            'per_language' => [],
+        ];
+
+        if ( ! function_exists( 'pll_languages_list' ) ) {
+            return $result;
+        }
+
+        $default = pll_default_language();
+        $slugs   = (array) pll_languages_list( [ 'fields' => 'slug' ] );
+        $names   = (array) pll_languages_list( [ 'fields' => 'name' ] );
+        if ( ! $default || count( $slugs ) < 2 ) {
+            return $result;
+        }
+
+        $types = apply_filters( 'transleti_protected_post_types', [ 'page', 'post', 'product' ] );
+        $source_ids = get_posts( [
+            'post_type'        => $types,
+            'post_status'      => 'publish',
+            'numberposts'      => -1,
+            'fields'           => 'ids',
+            'lang'             => $default,
+            'suppress_filters' => false,
+        ] );
+
+        $source_count = count( $source_ids );
+
+        foreach ( $slugs as $i => $slug ) {
+            if ( $slug === $default ) {
+                continue;
+            }
+
+            $done = 0;
+            foreach ( $source_ids as $sid ) {
+                $translations = pll_get_post_translations( (int) $sid );
+                $tid = isset( $translations[ $slug ] ) ? (int) $translations[ $slug ] : 0;
+                if ( $tid && get_post_meta( $tid, Transleti_Polylang_Translator::TRANSLATED_META, true ) ) {
+                    $done++;
+                }
+            }
+
+            $result['per_language'][ $slug ] = [
+                'name'      => $names[ $i ] ?? $slug,
+                'total'     => $source_count,
+                'completed' => $done,
+                'remaining' => max( 0, $source_count - $done ),
+                'percent'   => $source_count > 0 ? (int) round( $done / $source_count * 100 ) : 0,
+            ];
+            $result['total']     += $source_count;
+            $result['completed'] += $done;
+        }
+
+        $result['remaining'] = max( 0, $result['total'] - $result['completed'] );
+        return $result;
+    }
+
     private function compute_trp_coverage(): array {
         global $wpdb;
 
@@ -769,6 +841,130 @@ class Transleti_Settings {
         return $result;
     }
 
+    /**
+     * Re-translate everything from scratch in Polylang mode.
+     *
+     * Keeps the translated posts rather than deleting them: their IDs, URLs and
+     * Polylang links stay valid, so nothing 404s and no search engine loses a
+     * page. Their text is put back to the source and our markers are cleared, so
+     * the next cron tick treats them as untranslated and redoes them.
+     *
+     * Interface strings and the per-language menus go too, since both are
+     * rebuilt automatically.
+     */
+    private function reset_polylang_translations(): void {
+        global $wpdb;
+
+        if ( ! function_exists( 'pll_languages_list' ) ) {
+            return;
+        }
+        $default = pll_default_language();
+        $slugs   = (array) pll_languages_list( [ 'fields' => 'slug' ] );
+        if ( ! $default || count( $slugs ) < 2 ) {
+            return;
+        }
+
+        $types      = apply_filters( 'transleti_protected_post_types', [ 'page', 'post', 'product' ] );
+        $source_ids = get_posts( [
+            'post_type'        => $types,
+            'post_status'      => 'publish',
+            'numberposts'      => -1,
+            'fields'           => 'ids',
+            'lang'             => $default,
+            'suppress_filters' => false,
+        ] );
+
+        $restored = 0;
+        foreach ( $source_ids as $sid ) {
+            $src = get_post( (int) $sid );
+            if ( ! $src ) {
+                continue;
+            }
+            $translations = pll_get_post_translations( (int) $sid );
+            $marked       = false;
+            foreach ( $slugs as $slug ) {
+                if ( $slug === $default || empty( $translations[ $slug ] ) ) {
+                    continue;
+                }
+                $tid = (int) $translations[ $slug ];
+                if ( $tid === (int) $sid ) {
+                    continue;
+                }
+
+                // Direct write on purpose: bypass wp_update_post() so the source
+                // text goes back verbatim, without kses or other save hooks
+                // reshaping it. The post cache is cleared straight after.
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->update(
+                    $wpdb->posts,
+                    [
+                        'post_title'   => $src->post_title,
+                        'post_content' => $src->post_content,
+                        'post_excerpt' => $src->post_excerpt,
+                    ],
+                    [ 'ID' => $tid ]
+                );
+                clean_post_cache( $tid );
+
+                // Elementor pages live in meta, not in post_content, and Elementor
+                // serves a stored copy of the rendered output — so put the source
+                // tree back and drop that copy, or the page keeps showing the old
+                // translation whatever the database says.
+                $elementor = (string) get_post_meta( (int) $sid, '_elementor_data', true );
+                if ( '' !== $elementor ) {
+                    update_post_meta( $tid, '_elementor_data', wp_slash( $elementor ) );
+                    delete_post_meta( $tid, '_elementor_element_cache' );
+                    delete_post_meta( $tid, '_elementor_css' );
+                    delete_post_meta( $tid, '_elementor_page_assets' );
+                }
+
+                foreach ( [ '_transleti_translated', '_transleti_content_md5', '_transleti_auto_segments' ] as $mk ) {
+                    delete_post_meta( $tid, $mk );
+                }
+                $restored++;
+                $marked = true;
+            }
+            delete_post_meta( (int) $sid, '_transleti_content_md5' );
+            // Flag the source as stale rather than clearing the flag. The
+            // translations still EXIST (we kept them so their URLs survive), so
+            // the discovery phase — which looks for missing translations — will
+            // never see them. Without this the reset would empty every page and
+            // leave the site in the source language for good.
+            if ( $marked ) {
+                update_post_meta( (int) $sid, '_transleti_pll_stale', 1 );
+            }
+        }
+
+        // Interface strings: drop the catalogue for every target language.
+        if ( class_exists( 'PLL_MO' ) ) {
+            foreach ( $slugs as $slug ) {
+                if ( $slug === $default ) {
+                    continue;
+                }
+                $language = PLL()->model->get_language( $slug );
+                if ( $language ) {
+                    $mo = new PLL_MO();
+                    $mo->export_to_db( $language ); // empty catalogue overwrites the stored one
+                }
+            }
+        }
+
+        // Per-language menus are rebuilt from the source on the next tick.
+        $options = get_option( 'polylang', [] );
+        if ( isset( $options['nav_menus'] ) ) {
+            unset( $options['nav_menus'] );
+            update_option( 'polylang', $options );
+        }
+
+        delete_transient( 'transleti_connector_coverage' );
+        delete_transient( 'transleti_pll_batch_lock' );
+        foreach ( $slugs as $slug ) {
+            delete_transient( 'transleti_pll_lang_ready_' . sanitize_key( $slug ) );
+        }
+
+        transleti_log( sprintf( '[Transleti-PLL] Reset: %d translations returned to source', $restored ) );
+    }
+
     public function handle_reset_connector_translations(): void {
         if ( ! current_user_can( 'manage_options' ) ) {
             wp_die( esc_html__( 'Unauthorized', 'transleti-translator' ) );
@@ -806,6 +1002,19 @@ class Transleti_Settings {
 
             transleti_log( '[Transleti-TRP] Reset: ' . $wiped . ' rows wiped, crawl state cleared' );
 
+            wp_safe_redirect( add_query_arg(
+                [ 'page' => $this->page_slug, 'tab' => 'connector', 'transleti_connector' => 'reset' ],
+                admin_url( 'admin.php' )
+            ) );
+            exit;
+        }
+
+        // Polylang mode. Without this branch the request fell through to the
+        // WPML block below, where wpml_default_language returns null, the guard
+        // fails and the handler redirects reporting success having deleted
+        // nothing — a silent no-op is worse than an error.
+        if ( Transleti_Mode::detector()->is_polylang() ) {
+            $this->reset_polylang_translations();
             wp_safe_redirect( add_query_arg(
                 [ 'page' => $this->page_slug, 'tab' => 'connector', 'transleti_connector' => 'reset' ],
                 admin_url( 'admin.php' )
@@ -990,6 +1199,15 @@ class Transleti_Settings {
             return $result;
         }
 
+        // Polylang, like WPML, keeps one post per language — but it exposes its
+        // own API for the links, so coverage is counted through that instead of
+        // querying WPML's tables.
+        if ( Transleti_Mode::detector()->is_polylang() ) {
+            $result = $this->compute_polylang_coverage();
+            set_transient( 'transleti_connector_coverage', $result, 60 );
+            return $result;
+        }
+
         $result = [
             'total'        => 0,
             'completed'    => 0,
@@ -1028,17 +1246,25 @@ class Transleti_Settings {
             $lang_total = 0;
             $done       = 0;
             foreach ( $sources as $sid ) {
-                $tid = apply_filters( 'wpml_object_id', $sid, get_post_type( $sid ), false, $code );
-                // Only count posts WPML has actually set up for translation (a
-                // translation entry exists). Posts WPML never duplicated — e.g. the
-                // default "Hello world!" sample post — are out of the connector's
-                // scope (WPML owns translation creation), so counting them would
-                // keep the bar below 100% forever for something we can't act on.
-                if ( ! $tid || (int) $tid === (int) $sid ) {
+                $type = get_post_type( $sid );
+
+                // Scope is decided by the POST TYPE, not by whether a duplicate
+                // happens to exist yet. Transleti_WPML_Translator::translate_post()
+                // creates the duplicate itself (wp_insert_post), so a source post
+                // with no translation yet is pending work, not out of scope.
+                //
+                // The previous rule skipped every post WPML had not duplicated. On a
+                // site where WPML has just been set up nothing is duplicated, so the
+                // denominator was 0 and the bar showed a green 100% while not one
+                // page was translated — and the 503 gate, correctly, held the whole
+                // language back. Green bar and a site full of 503s at the same time.
+                if ( ! apply_filters( 'wpml_is_translated_post_type', null, $type ) ) {
                     continue;
                 }
+
                 $lang_total++;
-                if ( get_post_meta( $tid, '_transleti_translated', true ) ) {
+                $tid = apply_filters( 'wpml_object_id', $sid, $type, false, $code );
+                if ( $tid && (int) $tid !== (int) $sid && get_post_meta( $tid, '_transleti_translated', true ) ) {
                     $done++;
                 }
             }
