@@ -275,6 +275,51 @@ class Transleti_Url_Converter {
     }
 
 
+    /**
+     * Filter for `mod_rewrite_rules`: keep the language out of .htaccess.
+     *
+     * WordPress builds the rewrite block from home_url(), which this class
+     * filters to add the current language prefix. So whenever the rules are
+     * regenerated while a translated page is being served — saving permalinks,
+     * activating a plugin, any flush_rewrite_rules() — the language ends up
+     * baked into the file:
+     *
+     *     RewriteBase /pl/
+     *     RewriteRule . /pl/index.php [L]
+     *
+     * Every pretty permalink on the site then points at a directory that does
+     * not exist, and the whole site 404s except the front page. Worse, it is
+     * silent: nothing is logged, and the running server keeps serving from its
+     * cached rules, so the damage only surfaces at the next restart — hours or
+     * weeks later, with no obvious connection to what caused it. That is exactly
+     * how it happened here: written at 00:38, noticed at 14:21.
+     *
+     * Rather than trying to spot every context that can trigger a flush, the
+     * rules are corrected on the way out. The base is rebuilt from the RAW home
+     * (get_abs_home(), which bypasses our own filter), so a WordPress installed
+     * in a subdirectory keeps its real base and only the language disappears.
+     *
+     * @param string $rules The generated mod_rewrite block.
+     * @return string
+     */
+    public function strip_language_from_rewrite_rules( $rules ) {
+        if ( ! is_string( $rules ) || '' === $rules ) {
+            return $rules;
+        }
+
+        $path = wp_parse_url( $this->get_abs_home(), PHP_URL_PATH );
+        $base = ( is_string( $path ) && '' !== $path ) ? trailingslashit( $path ) : '/';
+
+        $rules = preg_replace( '#^(\s*RewriteBase\s+).*$#mi', '${1}' . $base, $rules );
+        $rules = preg_replace(
+            '#^(\s*RewriteRule\s+\.\s+).*index\.php(\s*\[L\])$#mi',
+            '${1}' . $base . 'index.php${2}',
+            $rules
+        );
+
+        return $rules;
+    }
+
     public function get_original_path(): string {
         return $this->original_path ?? '';
     }

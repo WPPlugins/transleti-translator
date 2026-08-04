@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.43
+Stable tag: 1.9.44
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -166,6 +166,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+
+= 1.9.44 =
+* Fix: **the whole site could start returning 404 on every page except the front page.** WordPress rebuilds the rewrite rules in .htaccess from your site address, and while a translated page was being served the language ended up written into that file (`RewriteBase /pl/`), so every pretty permalink pointed at a folder that does not exist. Anything that regenerates those rules could trigger it: saving your permalink settings, activating a plugin, or any theme or plugin that refreshes them. Two things made it hard to spot — nothing is written to any log, and the web server keeps serving from the rules it already had in memory, so the site carries on working and only breaks at the next server restart, hours or days later. The language is now kept out of that file whatever regenerates it. **If your site is currently showing 404 on inner pages, open Settings → Permalinks and press Save once after updating; that rewrites the file correctly.**
 
 = 1.9.43 =
 * Fix: **picking a language was ignored when automatic visitor-language detection was on.** Someone who deliberately chose English, or opened any address carrying a language prefix, was sent straight back to whatever language their browser happened to be set to — so the language switcher looked broken. Detection now runs only where the visitor has not chosen yet, on the plain address of the site; once a language is in the address, it is respected. Affects sites with "Auto-detect visitor language" enabled.

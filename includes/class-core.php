@@ -1195,6 +1195,11 @@ class Transleti_Core {
         // Lightweight hooks — always register on frontend (minimal overhead)
         add_action( 'template_redirect', [ $url_converter, 'maybe_redirect' ], 1 );
 
+        // Never let the language leak into .htaccess. See
+        // strip_language_from_rewrite_rules() — a poisoned RewriteBase 404s the
+        // entire site and does it silently.
+        add_filter( 'mod_rewrite_rules', [ $url_converter, 'strip_language_from_rewrite_rules' ] );
+
 
         // Prevent WordPress canonical redirect loop when we've stripped language prefix from homepage
         add_filter( 'redirect_canonical', [ $url_converter, 'prevent_canonical_redirect_for_homepage' ] );
