@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.42
+Stable tag: 1.9.43
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -166,6 +166,11 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+
+= 1.9.43 =
+* Fix: **picking a language was ignored when automatic visitor-language detection was on.** Someone who deliberately chose English, or opened any address carrying a language prefix, was sent straight back to whatever language their browser happened to be set to — so the language switcher looked broken. Detection now runs only where the visitor has not chosen yet, on the plain address of the site; once a language is in the address, it is respected. Affects sites with "Auto-detect visitor language" enabled.
+* Fix: **the language you were reading is now remembered.** Until now the plugin only recorded that it had redirected you once, not which language you ended up on — so anything that dropped you back on the plain address of the site (a currency switcher, a cached link, a plugin sending you home) started guessing from your browser again and could hand you a different language mid-visit. Your choice is now kept for 30 days and wins over the browser setting; genuinely new visitors are still sent to their own language as before.
+* Fix: **a few strings could stay stuck in the original language forever.** When the higher-quality engine returned a text almost unchanged — a different quote mark, a decoded character — the plugin took it for a real translation and stored it as final, which then outranked the regular engine so it could never be corrected. On this site it left the cookie-consent notice in English on the Spanish, German, Italian and Brazilian home pages. Long texts that come back unchanged are now handed to the regular engine instead; short ones are unaffected, since a brand, an address or a word that is the same in both languages legitimately comes back as it went in.
 
 = 1.9.42 =
 * New: **Connector Mode now supports Polylang.** If your site already runs Polylang, Transleti works as its automatic translation engine — Polylang keeps languages, URLs, the switcher and the stored translations, and Transleti fills them in. Posts, pages, custom post types, categories and tags, SEO titles and descriptions, interface strings and navigation menus are all covered, with the same per-language progress panel and the same "translation in progress" page the other modes use. Detected and enabled automatically.

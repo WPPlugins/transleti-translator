@@ -274,6 +274,7 @@ class Transleti_Url_Converter {
         }
     }
 
+
     public function get_original_path(): string {
         return $this->original_path ?? '';
     }

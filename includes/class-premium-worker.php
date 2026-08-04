@@ -26,6 +26,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Transleti_Premium_Worker {
 
+    /**
+     * Above this length, an echoed answer is treated as a failure rather than a
+     * legitimate untranslatable string. Brands, addresses, menu labels and SEO
+     * titles all sit comfortably below it; the cookie banner that triggered this
+     * was 261 characters.
+     */
+    const ECHO_MAX_LEN = 120;
+
     const ST_PENDING   = 0;
     const ST_SUBMITTED = 1;
     const ST_DONE      = 2;
@@ -580,7 +588,17 @@ class Transleti_Premium_Worker {
                     // says. It is only tracked here to skip the wrong-language guard
                     // below, which would otherwise flag an unchanged Latin word on a
                     // non-Latin page.
-                    $is_echo = ( $text !== '' && $text === (string) $row->original && ! self::is_volatile( $text ) );
+                    // Echo detection is deliberately NOT a similarity score.
+                    // Similarity is fooled by the site name: "Feed para … TransLeti
+                    // - Unlimited translation plugin for WordPress »" scores 93%
+                    // against its perfectly good French translation, because the
+                    // brand is most of the string. Equality after normalising
+                    // (case, punctuation, entities, whitespace) has no such blind
+                    // spot — it answers "is this the same sentence?", which is the
+                    // actual question.
+                    $is_echo = ( $text !== '' && ! self::is_volatile( $text )
+                        && ( $text === (string) $row->original
+                            || self::is_near_echo( $text, (string) $row->original ) ) );
 
                     $iso = substr( (string) $row->lang, 0, 2 );
 
@@ -599,7 +617,18 @@ class Transleti_Premium_Worker {
                     // Accept the premium answer; reject only empties, chatter and
                     // foreign/wrong-language script — the cases where the output is
                     // not a translation at all.
-                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $foreign && ! $wrong_lang );
+                    // A long text that comes back unchanged is never a correct
+                    // answer. Short echoes often ARE right — a brand, an address,
+                    // "Contact" in French — so those keep the retry-then-accept
+                    // path below. But a whole paragraph echoed back is the engine
+                    // giving up, and accepting it freezes that text in the source
+                    // language forever: premium rows outrank LibreTranslate, so LT
+                    // can never repair them. This is what left the cookie-consent
+                    // banner in English on the Spanish, German, Italian and
+                    // Brazilian home pages. Reject it and let LT do the work.
+                    $long_echo = ( $is_echo && mb_strlen( (string) $row->original ) > self::ECHO_MAX_LEN );
+
+                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $foreign && ! $wrong_lang && ! $long_echo );
 
                     // An echo can be the right answer ("Contact" in French, a brand,
                     // an address) or the model being lazy — and it is not
@@ -661,6 +690,29 @@ class Transleti_Premium_Worker {
         if ( $is_connector && ! empty( $touched ) ) {
             $this->after_connector_premium( array_keys( $touched ) );
         }
+    }
+
+    /**
+     * Same sentence, trivially different rendering?
+     *
+     * The premium engine sometimes returns the input with a curly quote swapped,
+     * an HTML entity decoded or the spacing changed. That is an echo, but the
+     * exact comparison missed it, so it skipped the retry and was stored as a
+     * real translation.
+     *
+     * Compares on letters and digits only, case-folded — so punctuation, quotes,
+     * entities and whitespace cannot disguise an echo, while a genuine
+     * translation never collapses to the same string.
+     */
+    public static function is_near_echo( string $a, string $b ): bool {
+        $norm = static function ( string $t ): string {
+            $t = html_entity_decode( $t, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+            $t = preg_replace( '/[^\p{L}\p{N}]+/u', '', $t );
+            return mb_strtolower( (string) $t, 'UTF-8' );
+        };
+        $na = $norm( $a );
+        $nb = $norm( $b );
+        return $na !== '' && $na === $nb;
     }
 
     /**

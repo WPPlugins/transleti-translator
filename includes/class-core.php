@@ -1195,6 +1195,7 @@ class Transleti_Core {
         // Lightweight hooks — always register on frontend (minimal overhead)
         add_action( 'template_redirect', [ $url_converter, 'maybe_redirect' ], 1 );
 
+
         // Prevent WordPress canonical redirect loop when we've stripped language prefix from homepage
         add_filter( 'redirect_canonical', [ $url_converter, 'prevent_canonical_redirect_for_homepage' ] );
 

@@ -12,6 +12,8 @@ class Transleti_Language_Detection {
 
     private array $settings;
     private const COOKIE_NAME = 'transleti_lang_redirect';
+    /** Remembers the language the visitor was actually browsing, not just that we redirected once. */
+    private const PREF_COOKIE = 'transleti_lang';
 
     public function __construct( array $settings ) {
         $this->settings = $settings;
@@ -25,7 +27,13 @@ class Transleti_Language_Detection {
             return;
         }
 
-        add_action( 'template_redirect', [ $this, 'maybe_redirect' ], 2 );
+        // Priority 0: BEFORE Transleti_Url_Converter::maybe_redirect() (priority 1),
+        // which sends a bare / to the default language's prefix when
+        // add_subdirectory_to_default is on. Running after it meant detection never
+        // saw the bare root — it only ever ran on the already-prefixed URL, where a
+        // visitor has by definition already stated a language. Detect where there is
+        // no preference yet, and nowhere else.
+        add_action( 'template_redirect', [ $this, 'maybe_redirect' ], 0 );
     }
 
     /**
@@ -46,16 +54,64 @@ class Transleti_Language_Detection {
             return;
         }
 
-        // Skip if already redirected (cookie set)
-        if ( isset( $_COOKIE[ self::COOKIE_NAME ] ) ) {
-            return;
-        }
-
         $request_uri = isset( $_SERVER['REQUEST_URI'] )
             ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) )
             : '/';
 
         $url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
+
+        // A language prefix in the URL is a stated preference. Never override it.
+        //
+        // This has to be asked of the URL converter, not of the path: by the time
+        // we run, strip_lang_prefix_from_request() has already rewritten
+        // REQUEST_URI from /en/ to /, so an explicit /en/ is indistinguishable
+        // from a bare / down below. get_original_path() is non-empty ONLY when a
+        // prefix was actually stripped, which is precisely the question.
+        //
+        // The guard below this one only catches NON-default languages, so with
+        // add_subdirectory_to_default = yes the default language's own prefix fell
+        // through: a visitor who deliberately clicked English landed on /en/ and
+        // was bounced straight to their browser's language. Choosing a language
+        // and being ignored is worse than not offering the choice.
+        if ( $url_converter && '' !== $url_converter->get_original_path() ) {
+            $this->remember_language();
+            $this->set_cookie();
+            return;
+        }
+
+        // Bare root, and the visitor has browsed a language before: honour THAT,
+        // never the browser header.
+        //
+        // Without this, anything that drops someone back on / turns a deliberate
+        // choice into a fresh guess. Seen with a currency switcher whose script
+        // navigates to the site root: the visitor was reading /en/, clicked a
+        // currency, and landed in Spanish because that is what their browser asks
+        // for. The old cookie only recorded THAT we had redirected, not WHERE to,
+        // so it could not answer this question.
+        $path_now = wp_parse_url( $request_uri, PHP_URL_PATH );
+        if ( ( $path_now === '/' || $path_now === '' ) && ! empty( $_COOKIE[ self::PREF_COOKIE ] ) ) {
+            $pref = sanitize_text_field( wp_unslash( $_COOKIE[ self::PREF_COOKIE ] ) );
+            $langs = (array) ( $this->settings['translation_languages'] ?? [] );
+            if ( in_array( $pref, $langs, true ) && $pref !== $this->settings['default_language'] ) {
+                $slug = $this->settings['url_slugs'][ $pref ] ?? '';
+                if ( '' !== $slug && $url_converter ) {
+                    $this->set_cookie();
+                    if ( ! headers_sent() ) {
+                        header( 'Vary: Accept-Language', false );
+                    }
+                    wp_safe_redirect(
+                        $url_converter->get_url_for_language( $pref, trailingslashit( $url_converter->get_abs_home() ) ),
+                        302
+                    );
+                    exit;
+                }
+            }
+            if ( in_array( $pref, $langs, true ) ) {
+                // Preference IS the default language: stay put, do not detect.
+                $this->set_cookie();
+                return;
+            }
+        }
 
         // Skip if the visitor is already on a non-default language page.
         //
@@ -82,6 +138,15 @@ class Transleti_Language_Detection {
         $path = wp_parse_url( $request_uri, PHP_URL_PATH );
         if ( $path !== '/' && $path !== '' ) {
             // Only redirect from homepage by default
+            return;
+        }
+
+        // Only now: if we already sent this visitor somewhere once and they have
+        // no stored preference, don't do it again. Checked AFTER the preference
+        // block on purpose — a stored choice must win over "already redirected",
+        // or someone who picked Spanish and gets dropped on / ends up in the
+        // default language instead of their own.
+        if ( isset( $_COOKIE[ self::COOKIE_NAME ] ) ) {
             return;
         }
 
@@ -218,6 +283,21 @@ class Transleti_Language_Detection {
     /**
      * Set the redirect cookie (24h expiry).
      */
+    /** Store the language the visitor is actually reading, for 30 days. */
+    private function remember_language(): void {
+        global $transleti_current_language;
+        if ( empty( $transleti_current_language ) || headers_sent() ) {
+            return;
+        }
+        $stored = isset( $_COOKIE[ self::PREF_COOKIE ] )
+            ? sanitize_text_field( wp_unslash( $_COOKIE[ self::PREF_COOKIE ] ) )
+            : '';
+        if ( $stored === $transleti_current_language ) {
+            return;
+        }
+        setcookie( self::PREF_COOKIE, $transleti_current_language, time() + 30 * DAY_IN_SECONDS, '/', '', is_ssl(), true );
+    }
+
     private function set_cookie(): void {
         if ( headers_sent() ) {
             return;
