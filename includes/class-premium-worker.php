@@ -98,6 +98,58 @@ class Transleti_Premium_Worker {
      * merely falls back to LibreTranslate, a false negative leaks English onto
      * the page, so we err toward catching the known failure shapes.
      */
+    /**
+     * Does the translation look cut off mid-string?
+     *
+     * Judged by delimiter balance, not by length. The Lithuanian case that
+     * prompted this — "Išverskite „WordPress" be apribojimų" arriving as
+     * "Išverskite „WordPress" — is 62% of the original, well inside any sane
+     * length ratio. Only the dangling opening quote gives it away.
+     *
+     * Balance is compared against the original, so a source string that is
+     * itself unbalanced (a lone parenthesis in a heading) never trips the guard.
+     */
+    public static function looks_truncated( string $original, string $text ): bool {
+        $pares = [
+            '„' => [ '“', '”', '"' ],
+            '“' => [ '”', '"' ],
+            '«' => [ '»' ],
+            '‘' => [ '’' ],
+            '(' => [ ')' ],
+            '[' => [ ']' ],
+        ];
+
+        foreach ( $pares as $abre => $cierres ) {
+            // “ opens in English but CLOSES in Lithuanian, German and Czech, which
+            // open with „. When the low quote is present the text follows that
+            // convention, so counting “ as an opener too would flag every correctly
+            // quoted string as truncated.
+            if ( $abre === '“' && mb_strpos( $text, '„' ) !== false ) {
+                continue;
+            }
+
+            $saldo = static function ( string $t ) use ( $abre, $cierres ): int {
+                $n = mb_substr_count( $t, $abre );
+                foreach ( $cierres as $c ) {
+                    $n -= mb_substr_count( $t, $c );
+                }
+                return $n;
+            };
+            if ( $saldo( $text ) > 0 && $saldo( $original ) <= 0 ) {
+                return true;
+            }
+        }
+
+        // Straight quotes open and close with the same glyph, so only parity
+        // helps: an odd count where the source had an even one means one was
+        // swallowed by the JSON parse.
+        if ( mb_substr_count( $text, '"' ) % 2 === 1 && mb_substr_count( $original, '"' ) % 2 === 0 ) {
+            return true;
+        }
+
+        return false;
+    }
+
     public static function is_chatter( string $text ): bool {
         $t = trim( $text );
         if ( $t === '' ) {
@@ -628,7 +680,15 @@ class Transleti_Premium_Worker {
                     // Brazilian home pages. Reject it and let LT do the work.
                     $long_echo = ( $is_echo && mb_strlen( (string) $row->original ) > self::ECHO_MAX_LEN );
 
-                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $foreign && ! $wrong_lang && ! $long_echo );
+                    // The grouped response is a JSON array, so a raw double quote inside
+                    // a translation ends its string early and everything after it is
+                    // lost. Lithuanian writes quotes as „…" and its home headline reached
+                    // production as "Išverskite „WordPress" — the rest gone. Truncated
+                    // text is worse than a clumsy translation: it is visibly broken, and
+                    // premium rows outrank LibreTranslate, so nothing repairs it later.
+                    $truncated = self::looks_truncated( (string) $row->original, $text );
+
+                    $good = ( $text !== '' && ! self::is_chatter( $text ) && ! $foreign && ! $wrong_lang && ! $long_echo && ! $truncated );
 
                     // An echo can be the right answer ("Contact" in French, a brand,
                     // an address) or the model being lazy — and it is not

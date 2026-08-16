@@ -508,6 +508,7 @@ class Transleti_Seo_Gate {
     private function lang_names(): array {
         return [
             'en_US' => 'English', 'en_GB' => 'English', 'en_AU' => 'English',
+            'en_CA' => 'English', 'en_IE' => 'English', 'en_NZ' => 'English', 'en_SG' => 'English',
             'es_ES' => 'Español', 'es_MX' => 'Español',
             'pt_PT' => 'Português', 'pt_BR' => 'Português',
             'fr_FR' => 'Français', 'fr_CA' => 'Français',

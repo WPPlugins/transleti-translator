@@ -17,6 +17,10 @@ class Transleti_Languages {
         'en_US' => [ 'english_name' => 'English',           'native_name' => 'English',          'iso' => 'en', 'country' => 'US' ],
         'en_GB' => [ 'english_name' => 'English (UK)',       'native_name' => 'English (UK)',     'iso' => 'en', 'country' => 'GB' ],
         'en_AU' => [ 'english_name' => 'English (Australia)', 'native_name' => 'English (Australia)', 'iso' => 'en', 'country' => 'AU' ],
+        'en_CA' => [ 'english_name' => 'English (Canada)',      'native_name' => 'English (Canada)',      'iso' => 'en', 'country' => 'CA' ],
+        'en_IE' => [ 'english_name' => 'English (Ireland)',     'native_name' => 'English (Ireland)',     'iso' => 'en', 'country' => 'IE' ],
+        'en_NZ' => [ 'english_name' => 'English (New Zealand)', 'native_name' => 'English (New Zealand)', 'iso' => 'en', 'country' => 'NZ' ],
+        'en_SG' => [ 'english_name' => 'English (Singapore)',   'native_name' => 'English (Singapore)',   'iso' => 'en', 'country' => 'SG' ],
         'sq'    => [ 'english_name' => 'Albanian',           'native_name' => 'Shqip',            'iso' => 'sq', 'country' => 'AL' ],
         'ar'    => [ 'english_name' => 'Arabic',             'native_name' => 'العربية',           'iso' => 'ar', 'country' => 'SA', 'rtl' => true ],
         'az'    => [ 'english_name' => 'Azerbaijani',        'native_name' => 'Azərbaycan',       'iso' => 'az', 'country' => 'AZ' ],
@@ -145,7 +149,7 @@ class Transleti_Languages {
         $iso = $this->get_iso_code( $locale );
 
         // For regional variants, append region
-        $regional = [ 'en_GB', 'en_AU', 'pt_BR', 'zh_TW', 'es_AR', 'es_MX' ];
+        $regional = [ 'en_GB', 'en_AU', 'en_CA', 'en_IE', 'en_NZ', 'en_SG', 'pt_BR', 'zh_TW', 'es_AR', 'es_MX' ];
         if ( in_array( $locale, $regional, true ) ) {
             $parts = explode( '_', $locale );
             if ( isset( $parts[1] ) ) {
@@ -172,7 +176,7 @@ class Transleti_Languages {
         // Regional variants get their own table to avoid collisions.
         // es_AR and es_ES both map to ISO 'es' but must be separate.
         // Use strtolower on regional array for case-insensitive comparison.
-        $regional = [ 'en_GB', 'en_AU', 'pt_BR', 'zh_TW', 'es_AR', 'es_MX', 'zh_CN', 'zh_HK' ];
+        $regional = [ 'en_GB', 'en_AU', 'en_CA', 'en_IE', 'en_NZ', 'en_SG', 'pt_BR', 'zh_TW', 'es_AR', 'es_MX', 'zh_CN', 'zh_HK' ];
         if ( in_array( strtolower( $locale ), array_map( 'strtolower', $regional ), true ) ) {
             $parts = explode( '_', $locale );
             if ( isset( $parts[1] ) ) {

@@ -599,6 +599,11 @@ class Transleti_Hide_Untranslated_Listings {
         $lang_names = apply_filters('transleti_language_names', array(
             'en_US' => 'English',
             'en_GB' => 'English',
+            'en_AU' => 'English',
+            'en_CA' => 'English',
+            'en_IE' => 'English',
+            'en_NZ' => 'English',
+            'en_SG' => 'English',
             'es_ES' => 'Español',
             'es_MX' => 'Español',
             'pt_PT' => 'Português',

@@ -168,7 +168,10 @@ class Transleti_Regional_Dictionary {
             case 'en_NZ':
             case 'en_IE':
             case 'en_ZA':
+            case 'en_SG':
                 return self::dict_en_gb();
+            case 'en_CA':
+                return self::dict_en_ca();
             case 'es_AR':
                 return self::dict_es_ar();
             case 'es_MX':
@@ -232,6 +235,29 @@ class Transleti_Regional_Dictionary {
             'esportivo'       => 'desportivo',
             'esportiva'       => 'desportiva',
         ];
+    }
+
+    /**
+     * en_US (LT default) → en_CA.
+     *
+     * Canada is not plain British English: it follows British spelling for
+     * -our (colour), -re (centre), doubled l (travelled) and -ce nouns
+     * (defence, licence), but keeps the American -ize/-yze endings —
+     * "organize", "realize", "analyze". Applying the full British list would
+     * produce "organise", which is wrong in Canadian copy.
+     *
+     * Derived from the British list rather than duplicated, so that any word
+     * added there is inherited here too, minus the -ise conversions.
+     */
+    private static function dict_en_ca(): array {
+        $dict = self::dict_en_gb();
+        foreach ( $dict as $from => $to ) {
+            if ( preg_match( '/(iz|yz)(e|es|ed|ing|ation|ations)$/', $from )
+                && preg_match( '/(is|ys)(e|es|ed|ing|ation|ations)$/', $to ) ) {
+                unset( $dict[ $from ] );
+            }
+        }
+        return $dict;
     }
 
     /**

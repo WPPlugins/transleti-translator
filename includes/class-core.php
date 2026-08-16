@@ -1328,8 +1328,6 @@ class Transleti_Core {
         add_filter( 'clean_url',      [ $gettext, 'filter_clean_url' ], 1, 3 );
         add_filter( 'date_i18n',      [ $gettext, 'filter_date_i18n_format' ], 1, 1 );
 
-        $is_block_theme = function_exists( 'wp_is_block_theme' ) && wp_is_block_theme();
-
         if ( class_exists( 'WooCommerce' ) ) {
             add_action( 'wp_loaded', function () use ( $gettext ) {
                 add_filter( 'gettext',               [ $gettext, 'process_gettext_wc' ], 10, 3 );
@@ -1349,11 +1347,23 @@ class Transleti_Core {
             add_filter( 'ngettext',             [ $gettext, 'process_ngettext' ], 10, 5 );
         };
 
-        if ( $is_block_theme ) {
-            add_action( 'template_redirect', $register_full_filters, 10 );
-        } else {
-            add_action( 'wp_head', $register_full_filters, 100 );
-        }
+        // Register as soon as the output buffer exists, not on wp_head.
+        //
+        // The buffer opens on template_redirect priority 0, so with the old
+        // wp_head@100 registration everything emitted in between — the whole
+        // <head>, the <title>, the meta description, and any theme string that
+        // renders early — reached the captured buffer WITHOUT the wrapper. The
+        // DOM pass then had no way to tell that text came from gettext and filed
+        // it as a brand-new source string: that is how the theme's own Spanish
+        // "Saltar al contenido" got registered as an original and translated a
+        // second time into "Ir al contenido".
+        //
+        // Registering earlier is safe by construction: resolve() only wraps when
+        // $GLOBALS['transleti_output_buffer_started'] is set, and that buffer is
+        // never opened for the default language, so nothing outside a buffer we
+        // control can ever receive a marker. The cost is that the filter now sees
+        // the head strings too — which is the point.
+        add_action( 'template_redirect', $register_full_filters, 1 );
     }
 
     /**

@@ -2010,6 +2010,19 @@ class Transleti_Batch_Translator {
             return [];
         }
 
+        // The page must have come back in the SOURCE language. This is the bare
+        // permalink, and language auto-detection answers it according to the
+        // caller: measured on this site, the same URL returns en-US with no
+        // header, es-ES with "Accept-Language: es" and it-IT with "it". Harvesting
+        // a page served in another language files its rendered text as new SOURCE
+        // strings — which is how "Saltar al contenido" and "Utilizziamo i cookie"
+        // ended up queued for translation INTO English, and then translated again,
+        // feeding the loop. Discarding the whole fetch is right: a page in the
+        // wrong language has nothing usable in it.
+        if ( ! self::page_is_in_source_language( $body, (string) ( $this->settings['default_language'] ?? 'en_US' ) ) ) {
+            return [];
+        }
+
         $out = [];
         if ( preg_match( '/<title[^>]*>(.*?)<\/title>/is', $body, $m ) ) {
             $out[] = html_entity_decode( $m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
@@ -2032,6 +2045,22 @@ class Transleti_Batch_Translator {
 
         update_post_meta( $post->ID, $meta_key, [ 'sig' => $sig, 'strings' => $out ] );
         return $runtime[ $post->ID ] = $out;
+    }
+
+    /**
+     * Did this HTML come back in the site's source language?
+     *
+     * Only the base subtag is compared: en_US must accept a page announcing
+     * "en-GB" or plain "en", since those are the same source text. A page with
+     * no lang attribute passes — some themes omit it, and refusing those would
+     * stop string discovery outright on perfectly good sites.
+     */
+    public static function page_is_in_source_language( string $html, string $default_locale ): bool {
+        if ( ! preg_match( '/<html[^>]*\blang=["\']([A-Za-z]{2,3})/i', $html, $m ) ) {
+            return true;
+        }
+        $esperado = strtolower( substr( $default_locale, 0, 2 ) );
+        return strtolower( $m[1] ) === $esperado;
     }
 
     /**

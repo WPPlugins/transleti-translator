@@ -73,6 +73,24 @@ class Transleti_Machine_Translator {
             return [];
         }
 
+        // Currency symbols and abbreviations must never reach the engine. Given a
+        // bare "kr" with no context the model invents an answer: measured on this
+        // site it returned ログイン (Japanese), 한국어 (Korean), 页:1 (Chinese) and
+        // "unit description in lists" (Lithuanian). The damage shows up in the
+        // currency switcher, which lists every currency in every language, so a
+        // Japanese visitor saw "login" where the Swedish krona should be. Symbols
+        // read the same everywhere: hold them back and echo them verbatim.
+        $currency_tokens = [];
+        foreach ( $strings as $ct_key => $ct_string ) {
+            if ( self::is_currency_token( (string) $ct_string ) ) {
+                $currency_tokens[ (string) $ct_string ] = (string) $ct_string;
+                unset( $strings[ $ct_key ] );
+            }
+        }
+        if ( empty( $strings ) ) {
+            return $currency_tokens;
+        }
+
         $languages  = Transleti_Core::get_instance()->get_component( 'languages' );
         $source_iso = $languages ? $languages->get_iso_code( $source_lang ) : substr( $source_lang, 0, 2 );
         $target_iso = $languages ? $languages->get_iso_code( $target_lang ) : substr( $target_lang, 0, 2 );
@@ -172,7 +190,40 @@ class Transleti_Machine_Translator {
         // regional vocabulary so each variant is genuinely its own market.
         $results = Transleti_Regional_Dictionary::apply_array( $results, $target_lang );
 
-        return $results;
+        // Symbols bypass the regional dictionary too — "kr" is "kr" in every market.
+        return $results + $currency_tokens;
+    }
+
+    /**
+     * Is the whole string nothing but a currency symbol or abbreviation?
+     *
+     * Whole-string only, on purpose. A substring rule for "kr" would corrupt
+     * ordinary words across half the languages we support; these tokens are only
+     * dangerous when they arrive alone, with no context for the model to lean on.
+     *
+     * Ambiguous abbreviations are deliberately absent: "lei" is a pronoun in
+     * Italian, "R" is a letter, "lv" is a language code. Letting a rare symbol
+     * slip through is cheaper than freezing a real word in every language.
+     */
+    private static function is_currency_token( string $text ): bool {
+        $t = trim( html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+        if ( $t === '' || mb_strlen( $t ) > 4 ) {
+            return false;
+        }
+
+        static $tokens = null;
+        if ( $tokens === null ) {
+            $tokens = [
+                '$', '€', '£', '¥', '₹', '₩', '₪', '₫', '₨', '₦', '₱', '₴', '₸', '₺', '₽', '฿', '﷼', 'лв',
+                // Latin-script abbreviations the models read as words. "tl" is also
+                // the Tagalog language code, and was being turned into "tul" in the
+                // Tagalog dictionary.
+                'kr', 'zł', 'kč', 'ft', 'rp', 'rm', 'tl', 'chf',
+                'r$', 'us$', 's$', 'a$', 'c$', 'nz$', 'hk$', 'nt$',
+            ];
+        }
+
+        return in_array( mb_strtolower( $t, 'UTF-8' ), $tokens, true );
     }
 
     /**
@@ -229,6 +280,28 @@ class Transleti_Machine_Translator {
         }
         if ( ! $this->api_key_ok() ) {
             return [];
+        }
+
+        // Currency symbols and abbreviations must never reach the engine. Given a
+        // bare "kr" with no context the model invents an answer: measured on this
+        // site it returned ログイン (Japanese), 한국어 (Korean), 页:1 (Chinese) and
+        // "unit description in lists" (Lithuanian). The damage shows up in the
+        // currency switcher, which lists every currency in every language, so a
+        // Japanese visitor saw "login" where the Swedish krona should be. Symbols
+        // read the same everywhere: hold them back and echo them verbatim.
+        $currency_by_lang = [];
+        foreach ( $strings_by_lang as $ct_lang => $ct_strings ) {
+            foreach ( (array) $ct_strings as $ct_key => $ct_string ) {
+                if ( self::is_currency_token( (string) $ct_string ) ) {
+                    $currency_by_lang[ $ct_lang ][ (string) $ct_string ] = (string) $ct_string;
+                    unset( $strings_by_lang[ $ct_lang ][ $ct_key ] );
+                    // Held back, never sent: report it as answered so the caller
+                    // does not count it as an engine failure and retry forever.
+                    if ( $responded !== null ) {
+                        $responded[ $ct_lang ][ (string) $ct_string ] = true;
+                    }
+                }
+            }
         }
 
         $languages  = Transleti_Core::get_instance()->get_component( 'languages' );
@@ -370,6 +443,11 @@ class Transleti_Machine_Translator {
         // See translate(): apply regional vocabulary per target locale.
         foreach ( $results as $lang => $map ) {
             $results[ $lang ] = Transleti_Regional_Dictionary::apply_array( $map, $lang );
+        }
+
+        // Put the withheld symbols back, per language, after the regional pass.
+        foreach ( $currency_by_lang as $ct_lang => $ct_map ) {
+            $results[ $ct_lang ] = ( $results[ $ct_lang ] ?? [] ) + $ct_map;
         }
 
         return $results;

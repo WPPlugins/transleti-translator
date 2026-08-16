@@ -210,6 +210,16 @@ class Transleti_Query {
 
         $table = $this->get_table_name( $lang_code );
 
+        // Which of the NEW originals are actually our own output? Computed once
+        // for the whole call so the lookup cost is per batch, not per string.
+        $nuevos = [];
+        foreach ( $update_strings as $entry ) {
+            if ( empty( $entry['id'] ) && isset( $entry['original'] ) ) {
+                $nuevos[] = (string) $entry['original'];
+            }
+        }
+        $rechazadas = $nuevos ? $this->reject_own_translations( $nuevos, $lang_code ) : [];
+
         foreach ( $update_strings as $entry ) {
             if ( ! empty( $entry['id'] ) ) {
                 // Skip update if existing row was human-reviewed to protect
@@ -235,7 +245,11 @@ class Transleti_Query {
                     [ '%d' ]
                 );
             } else {
-                // Insert new
+                // Insert new — unless this text is one of our own translations
+                // coming back in (see reject_own_translations).
+                if ( isset( $rechazadas[ $entry['original'] ] ) ) {
+                    continue;
+                }
                 $this->db->insert(
                     $table,
                     [
@@ -248,6 +262,100 @@ class Transleti_Query {
                 );
             }
         }
+    }
+
+    /**
+     * Which of these candidate originals are really our OWN translations?
+     *
+     * Activating a new language files text already translated into other
+     * languages as fresh source strings: "Saltar al contenido" and "Ver su
+     * carrito de compras" were queued for translation INTO English, translated
+     * again, and the result captured once more — 267 strings on transleti.com,
+     * 82% of everything the premium engine was failing on. This catches them
+     * whatever path they arrive by, which matters because the capture path
+     * itself resisted three attempts at reproduction.
+     *
+     * Two deliberate exclusions keep it from rejecting legitimate source text:
+     *
+     *  - Echoes (`translated = original`) don't count. "Contact" comes back
+     *    unchanged in half the languages; treating that as evidence would
+     *    reject the English word "Contact" outright.
+     *  - Tables whose base language matches the source are skipped. en_GB really
+     *    does translate "SEO Optimized" to "SEO Optimised", so without this a
+     *    site legitimately using British spelling could never register it.
+     *
+     * @param string[] $candidatos Originals about to be inserted.
+     * @param string   $lang_code  Language being written to.
+     * @return array<string,true>  Set of originals to drop, keyed by text.
+     */
+    private function reject_own_translations( array $candidatos, string $lang_code ): array {
+        $candidatos = array_values( array_unique( array_filter( $candidatos, static fn( $c ) => trim( (string) $c ) !== '' ) ) );
+        if ( empty( $candidatos ) ) {
+            return [];
+        }
+
+        // Two exclusions, measured against the 267 polluted strings on
+        // transleti.com. Without them the guard catches 97% but rejects 3 of 194
+        // legitimate English originals; with them it catches 72% and rejects
+        // none. That trade is deliberate: a missed junk string wastes one
+        // translation call and can be cleaned later, while a wrongly rejected
+        // source string is frozen in the source language forever, silently, on a
+        // customer site nobody is watching. Short words ("Name") and
+        // brand-bearing titles are where the collisions were.
+        $marcas = array_filter( array_map( 'trim', explode( "\n", (string) ( $this->settings['do_not_translate'] ?? '' ) ) ) );
+        $marcas[] = 'WordPress';
+        $marcas[] = 'WooCommerce';
+
+        $candidatos = array_values( array_filter(
+            $candidatos,
+            static function ( $c ) use ( $marcas ) {
+                if ( mb_strlen( (string) $c ) < 6 ) {
+                    return false;
+                }
+                foreach ( $marcas as $m ) {
+                    if ( $m !== '' && mb_stripos( (string) $c, $m ) !== false ) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        ) );
+        if ( empty( $candidatos ) ) {
+            return [];
+        }
+
+        $origen_iso = strtolower( substr( (string) ( $this->settings['default_language'] ?? 'en_US' ), 0, 2 ) );
+        $idiomas    = (array) ( $this->settings['translation_languages'] ?? [] );
+        $rechazadas = [];
+
+        foreach ( $idiomas as $otro ) {
+            if ( strtolower( substr( (string) $otro, 0, 2 ) ) === $origen_iso ) {
+                continue;
+            }
+            $tabla = $this->get_table_name( (string) $otro );
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            if ( $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $tabla ) ) !== $tabla ) {
+                continue;
+            }
+            $marcas = implode( ',', array_fill( 0, count( $candidatos ), '%s' ) );
+            $filas  = $this->db->get_col( $this->db->prepare(
+                "SELECT translated FROM `{$tabla}` WHERE translated IN ({$marcas}) AND translated <> original",
+                $candidatos
+            ) );
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            foreach ( (array) $filas as $f ) {
+                // Key by the candidate, not by what the database returned: MySQL
+                // collation is case-insensitive, so a differently-cased variant
+                // would come back and never match when filtering.
+                foreach ( $candidatos as $cand ) {
+                    if ( 0 === strcasecmp( (string) $cand, (string) $f ) ) {
+                        $rechazadas[ (string) $cand ] = true;
+                    }
+                }
+            }
+        }
+
+        return $rechazadas;
     }
 
     /**
