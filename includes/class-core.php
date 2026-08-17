@@ -374,6 +374,12 @@ class Transleti_Core {
             add_action( 'wp_ajax_transleti_connector_coverage', [ $settings, 'ajax_connector_coverage' ] );
         }
 
+        // Same reasoning as the panel above: the settings screen shows the "Test
+        // connection" button in connector mode too, and without this the handler
+        // simply does not exist here — admin-ajax answers "0" and the button
+        // reports a connection error against a server that is up.
+        $this->register_test_connection_ajax();
+
         // Premium rides on the ACTIVE connector's cron tick — the same tick that
         // drives its batch translator, exactly as it rides on 'transleti_batch_translate'
         // in Standalone. Only the active mode's constant is read, so the other
@@ -939,6 +945,60 @@ class Transleti_Core {
     /**
      * Register global hooks.
      */
+    /**
+     * "Test connection" button on the settings screen.
+     *
+     * Registered from BOTH register_hooks() and register_connector_hooks(): the
+     * button is shown in every mode, and connector mode still talks to the same
+     * translation server, so the test is just as meaningful there. It used to be
+     * registered only on the standalone path, which returns early for connectors —
+     * so on a WPML/Polylang/TranslatePress site admin-ajax had no handler, replied
+     * "0" with HTTP 400, and jQuery reported it as "Connection error." The button
+     * looked broken while the server was perfectly reachable (verified: the same
+     * request from the same site returns HTTP 200).
+     */
+    private function register_test_connection_ajax(): void {
+        add_action( 'wp_ajax_transleti_test_connection', function () {
+            check_ajax_referer( 'transleti_test_translate', 'nonce' );
+            if ( ! current_user_can( 'manage_options' ) ) {
+                wp_send_json_error( __( 'Unauthorized', 'transleti-translator' ) );
+            }
+            $url = isset( $_POST['url'] ) ? esc_url_raw( wp_unslash( $_POST['url'] ) ) : '';
+            if ( empty( $url ) ) {
+                wp_send_json_error( __( 'No URL provided', 'transleti-translator' ) );
+            }
+            $response = wp_remote_get( rtrim( $url, '/' ) . '/languages', [
+                'timeout'   => 8,
+                'sslverify' => false,
+            ] );
+            if ( is_wp_error( $response ) ) {
+                $msg = $response->get_error_message();
+                // Translate common cURL timeout/connection messages into
+                // actionable advice. The raw "Operation timed out after
+                // 8001 ms" is useless to non-technical users.
+                if ( stripos( $msg, 'timed out' ) !== false || stripos( $msg, 'timeout' ) !== false ) {
+                    $msg = __( 'Server did not respond. Check the URL is correct and the translation server is running.', 'transleti-translator' );
+                } elseif ( stripos( $msg, 'could not resolve' ) !== false || stripos( $msg, 'name or service' ) !== false ) {
+                    $msg = __( 'Could not resolve hostname. Check the URL is correct.', 'transleti-translator' );
+                }
+                wp_send_json_error( $msg );
+            }
+            $code = wp_remote_retrieve_response_code( $response );
+            if ( $code !== 200 ) {
+                wp_send_json_error( sprintf(
+                    /* translators: %d: HTTP status code returned by the LibreTranslate server. */
+                    __( 'Server returned HTTP %d.', 'transleti-translator' ),
+                    $code
+                ) );
+            }
+            $body = json_decode( wp_remote_retrieve_body( $response ), true );
+            if ( is_array( $body ) ) {
+                wp_send_json_success( [ 'languages' => count( $body ) ] );
+            }
+            wp_send_json_error( __( 'Invalid response from server', 'transleti-translator' ) );
+        } );
+    }
+
     private function register_hooks(): void {
         // CONNECTOR MODE (see init_components): register only the connector hook
         // set and return, so none of the standalone frontend/cron/gettext hooks
@@ -1083,45 +1143,7 @@ class Transleti_Core {
             wp_send_json_error( [ 'message' => $err ] );
         } );
 
-        add_action( 'wp_ajax_transleti_test_connection', function () {
-            check_ajax_referer( 'transleti_test_translate', 'nonce' );
-            if ( ! current_user_can( 'manage_options' ) ) {
-                wp_send_json_error( __( 'Unauthorized', 'transleti-translator' ) );
-            }
-            $url = isset( $_POST['url'] ) ? esc_url_raw( wp_unslash( $_POST['url'] ) ) : '';
-            if ( empty( $url ) ) {
-                wp_send_json_error( __( 'No URL provided', 'transleti-translator' ) );
-            }
-            $response = wp_remote_get( rtrim( $url, '/' ) . '/languages', [
-                'timeout'   => 8,
-                'sslverify' => false,
-            ] );
-            if ( is_wp_error( $response ) ) {
-                $msg = $response->get_error_message();
-                // Translate common cURL timeout/connection messages into
-                // actionable advice. The raw "Operation timed out after
-                // 8001 ms" is useless to non-technical users.
-                if ( stripos( $msg, 'timed out' ) !== false || stripos( $msg, 'timeout' ) !== false ) {
-                    $msg = __( 'Server did not respond. Check the URL is correct and the translation server is running.', 'transleti-translator' );
-                } elseif ( stripos( $msg, 'could not resolve' ) !== false || stripos( $msg, 'name or service' ) !== false ) {
-                    $msg = __( 'Could not resolve hostname. Check the URL is correct.', 'transleti-translator' );
-                }
-                wp_send_json_error( $msg );
-            }
-            $code = wp_remote_retrieve_response_code( $response );
-            if ( $code !== 200 ) {
-                wp_send_json_error( sprintf(
-                    /* translators: %d: HTTP status code returned by the LibreTranslate server. */
-                    __( 'Server returned HTTP %d.', 'transleti-translator' ),
-                    $code
-                ) );
-            }
-            $body = json_decode( wp_remote_retrieve_body( $response ), true );
-            if ( is_array( $body ) ) {
-                wp_send_json_success( [ 'languages' => count( $body ) ] );
-            }
-            wp_send_json_error( __( 'Invalid response from server', 'transleti-translator' ) );
-        } );
+        $this->register_test_connection_ajax();
 
         // ---- Admin-only hooks (page rendering, not AJAX) ----
         if ( $is_admin && ! $is_ajax ) {

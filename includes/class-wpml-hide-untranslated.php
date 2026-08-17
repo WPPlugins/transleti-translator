@@ -423,6 +423,14 @@ class Transleti_WPML_Hide_Untranslated {
      * would drift apart.
      */
     public static function render_pending_page($post, $current_lang, $default_lang) {
+        // Ask the caches to skip this page BEFORE the buffers are torn down.
+        // Order matters and it cost a live test to find out: closing a cache
+        // plugin's output buffer makes it finalise its caching decision there and
+        // then, so a "do not cache" asked for afterwards arrives too late. Called
+        // after the ob_end_clean() loop, LiteSpeed still answered
+        // "public, max-age=3600" and happily cached the 503.
+        Transleti_Seo_Gate::mark_pending_page_uncacheable();
+
         // Clear any output buffers
         while (ob_get_level() > 0) {
             ob_end_clean();

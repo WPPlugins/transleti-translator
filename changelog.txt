@@ -4,6 +4,12 @@ Transleti Translator — full changelog
 The readme.txt only carries the most recent releases, because WordPress.org
 truncates that section at 5,000 characters. The complete history lives here.
 
+= 1.9.46 =
+* New: **works properly alongside caching plugins.** Serving pages from a cache is what makes a site fast, but a translated site has to be careful about which pages get stored. When a page finishes translating, its cached copy is now cleared straight away, so visitors see the new text instead of waiting for the cache to expire on its own.
+* Fix: **the "translation in progress" page could be cached and outlive the translation it was waiting for.** A visitor could be shown that holding page for as long as the cache entry lived — up to a week on some setups — with the finished page sitting right behind it. It is now kept out of the cache in all four setups: on its own, and alongside WPML, Polylang or TranslatePress.
+* Fix: **the entry page could get stuck in the first visitor's language.** With automatic language detection and a cache in front, the first visitor's redirect could be stored and then handed to everyone else, so a German visitor landed in Spanish. The entry page is no longer cached while detection is switched on.
+* Fix: **the "Test connection" button reported a failure when running alongside WPML, Polylang or TranslatePress**, against a translation server that was answering perfectly.
+
 = 1.9.45 =
 * New: **four more English variants — Canada, Ireland, New Zealand and Singapore.** Each gets its own address, its own hreflang tag and its own stored translations, so a search engine can serve the right one to each market instead of collapsing them into a single page. Canadian English is treated properly rather than as a copy of British: it takes "colour", "centre", "travelled" and "licence", but keeps "organize", "realize" and "analyze", which is how Canada actually writes.
 * Fix: **text your theme or plugins had already translated was being translated a second time.** If a theme ships its own Spanish, German or French wording, that wording was being picked up as if it were your original English and sent to be translated again — so a menu item could drift from the theme's own phrasing into a second-hand version of it, and the same text piled up in the stored translations of every language. Interface text now goes through a single path, whichever theme you use.

@@ -186,6 +186,13 @@ class Transleti_Seo_Gate {
     }
 
     private function render_pending_page( ?\WP_Post $post, string $current_lang, string $default_lang ): void {
+        // Ask the caches to skip this page BEFORE tearing the buffers down.
+        // Closing a cache plugin's output buffer makes it finalise its caching
+        // decision there and then; asked for afterwards, the answer arrives too
+        // late and the 503 gets stored. Reproduced live on LiteSpeed, where the
+        // pending page came back "public, max-age=3600" and then served as a hit.
+        self::mark_pending_page_uncacheable();
+
         while ( ob_get_level() > 0 ) {
             ob_end_clean();
         }
@@ -206,6 +213,56 @@ class Transleti_Seo_Gate {
         header( 'Retry-After: 3600' );
         header( 'Content-Type: text/html; charset=utf-8' );
         header( 'X-Robots-Tag: noindex, nofollow' );
+
+        self::mark_pending_page_uncacheable();
+    }
+
+    /**
+     * Keep the "translation pending" page out of every cache layer.
+     *
+     * Static and public on purpose: the SAME page is served by four routes — this
+     * gate in standalone mode, the shared WPML renderer (used by both the WPML and
+     * the Polylang connector) and the TranslatePress listings gate. Only standalone
+     * had these headers, so on a connector site with a cache the pending page could
+     * be stored and served to everyone. Keeping one copy here means the three
+     * connector routes cannot drift away from it again.
+     *
+     * Most caching plugins skip non-200 responses, so a 503 is usually safe — but
+     * "usually" is not good enough. If any layer did store it, the visitor would be
+     * shown "translation in progress" for as long as that entry lived, even after
+     * the translation was finished and the real page was ready. The page is by
+     * definition temporary, so say so explicitly rather than relying on defaults.
+     */
+    public static function mark_pending_page_uncacheable(): void {
+        // These three constants are a long-standing convention of the WordPress
+        // caching ecosystem, not names this plugin owns: W3 Total Cache, WP Super
+        // Cache, LiteSpeed, WP Rocket and others all look for these exact spellings.
+        // Prefixing them, as the sniff suggests, would mean no cache plugin ever
+        // sees them and the pending page would be stored — the bug this method
+        // exists to prevent.
+        if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+            define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- Ecosystem-wide constant read by third-party cache plugins.
+        }
+        if ( ! defined( 'DONOTCACHEOBJECT' ) ) {
+            define( 'DONOTCACHEOBJECT', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- Ecosystem-wide constant read by third-party cache plugins.
+        }
+        if ( ! defined( 'DONOTCACHEDB' ) ) {
+            define( 'DONOTCACHEDB', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- Ecosystem-wide constant read by third-party cache plugins.
+        }
+
+        if ( ! headers_sent() ) {
+            header( 'Cache-Control: no-cache, no-store, must-revalidate, max-age=0' );
+            header( 'Pragma: no-cache' );
+        }
+
+        // LiteSpeed and WP Rocket also listen on their own hooks; firing them is
+        // cheap and covers setups where the constants alone are not honoured.
+        // Both are those plugins' public API and must be called by their exact,
+        // unprefixed names — they are not hooks this plugin defines.
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache plugin hook.
+        do_action( 'litespeed_control_set_nocache', 'Transleti: translation pending' );
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WP Rocket plugin hook.
+        do_action( 'wp_rocket_no_cache' );
     }
 
     /**

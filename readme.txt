@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.9.45
+Stable tag: 1.9.46
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -36,6 +36,7 @@ Transleti Translator handles posts, pages, custom post types, WooCommerce produc
 * **Theme &amp; builder-agnostic** — works out of the box with Elementor, Divi, Gutenberg, classic editor, GeneratePress and any standards-compliant theme.
 * **WooCommerce ready** — translates product titles, descriptions, attributes and variations. Also supported in Connector Mode (with WooCommerce Multilingual & Multicurrency when running behind WPML).
 * **Connector Mode for WPML, Polylang and TranslatePress** — already using one of them? Keep it in charge of your languages, URLs, switcher and stored translations, and let Transleti act purely as the automatic translation engine behind it. Detected and enabled automatically; no double language switching or duplicate URLs.
+* **Works with caching plugins** — no setup needed. Each language is cached as its own page, a page is cleared from the cache as soon as its translation is ready, and pages still being translated are never stored. Tested with LiteSpeed Cache; also signals WP Rocket and W3 Total Cache. The plugin does not add caching of its own — it stays out of the way of the one you use.
 
 = Key features =
 
@@ -166,6 +167,12 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.46 =
+* New: **works properly alongside caching plugins.** Serving pages from a cache is what makes a site fast, but a translated site has to be careful about which pages get stored. When a page finishes translating, its cached copy is now cleared straight away, so visitors see the new text instead of waiting for the cache to expire on its own.
+* Fix: **the "translation in progress" page could be cached and outlive the translation it was waiting for.** A visitor could be shown that holding page for as long as the cache entry lived — up to a week on some setups — with the finished page sitting right behind it. It is now kept out of the cache in all four setups: on its own, and alongside WPML, Polylang or TranslatePress.
+* Fix: **the entry page could get stuck in the first visitor's language.** With automatic language detection and a cache in front, the first visitor's redirect could be stored and then handed to everyone else, so a German visitor landed in Spanish. The entry page is no longer cached while detection is switched on.
+* Fix: **the "Test connection" button reported a failure when running alongside WPML, Polylang or TranslatePress**, against a translation server that was answering perfectly.
+
 = 1.9.45 =
 * New: **four more English variants — Canada, Ireland, New Zealand and Singapore.** Each gets its own address, its own hreflang tag and its own stored translations, so a search engine can serve the right one to each market instead of collapsing them into a single page. Canadian English is treated properly rather than as a copy of British: it takes "colour", "centre", "travelled" and "licence", but keeps "organize", "realize" and "analyze", which is how Canada actually writes.
 * Fix: **text your theme or plugins had already translated was being translated a second time.** If a theme ships its own Spanish, German or French wording, that wording was being picked up as if it were your original English and sent to be translated again — so a menu item could drift from the theme's own phrasing into a second-hand version of it, and the same text piled up in the stored translations of every language. Interface text now goes through a single path, whichever theme you use.
@@ -176,14 +183,12 @@ No personal data of site visitors is sent to the service. Only the text content 
 = 1.9.44 =
 * Fix: **the whole site could start returning 404 on every page except the front page.** WordPress rebuilds the rewrite rules in .htaccess from your site address, and while a translated page was being served the language ended up written into that file (`RewriteBase /pl/`), so every pretty permalink pointed at a folder that does not exist. Anything that regenerates those rules could trigger it: saving your permalink settings, activating a plugin, or any theme or plugin that refreshes them. Two things made it hard to spot — nothing is written to any log, and the web server keeps serving from the rules it already had in memory, so the site carries on working and only breaks at the next server restart, hours or days later. The language is now kept out of that file whatever regenerates it. **If your site is currently showing 404 on inner pages, open Settings → Permalinks and press Save once after updating; that rewrites the file correctly.**
 
-= 1.9.43 =
-* Fix: **picking a language was ignored when automatic visitor-language detection was on.** Someone who deliberately chose English, or opened any address carrying a language prefix, was sent straight back to whatever language their browser happened to be set to — so the language switcher looked broken. Detection now runs only where the visitor has not chosen yet, on the plain address of the site; once a language is in the address, it is respected. Affects sites with "Auto-detect visitor language" enabled.
-* Fix: **the language you were reading is now remembered.** Until now the plugin only recorded that it had redirected you once, not which language you ended up on — so anything that dropped you back on the plain address of the site (a currency switcher, a cached link, a plugin sending you home) started guessing from your browser again and could hand you a different language mid-visit. Your choice is now kept for 30 days and wins over the browser setting; genuinely new visitors are still sent to their own language as before.
-* Fix: **a few strings could stay stuck in the original language forever.** When the higher-quality engine returned a text almost unchanged — a different quote mark, a decoded character — the plugin took it for a real translation and stored it as final, which then outranked the regular engine so it could never be corrected. On this site it left the cookie-consent notice in English on the Spanish, German, Italian and Brazilian home pages. Long texts that come back unchanged are now handed to the regular engine instead; short ones are unaffected, since a brand, an address or a word that is the same in both languages legitimately comes back as it went in.
-
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.46 =
+Adds support for caching plugins. The "translation in progress" page and the entry page are no longer stored by a cache, and finished translations clear the cached copy of the page.
 
 = 1.9.31 =
 Stops untranslatable SEO titles/descriptions from retrying forever and cleans up the "blocked over an hour" notice (no more internal post types or title-less entries). Recommended for all sites.

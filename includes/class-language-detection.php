@@ -20,6 +20,41 @@ class Transleti_Language_Detection {
     }
 
     /**
+     * Tell page caches not to store the bare root while detection is enabled.
+     *
+     * Only the root is protected: every language URL is stable per visitor and
+     * should absolutely stay cacheable — that is where the speed comes from.
+     */
+    public function keep_root_uncached(): void {
+        if ( is_admin() || wp_doing_ajax() || wp_doing_cron() ) {
+            return;
+        }
+
+        // Ask the URL converter, never the path — the same trap maybe_redirect()
+        // documents above. By the time this runs, strip_lang_prefix_from_request()
+        // has rewritten REQUEST_URI from /es/ to /, so a language page looks
+        // exactly like the bare root. Reading the path directly made this method
+        // flag EVERY translated page as uncacheable, which threw away the whole
+        // benefit: /es/ stopped being cached at all. get_original_path() is
+        // non-empty only when a prefix was really stripped, which is the question.
+        $url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
+        if ( ! $url_converter || '' !== $url_converter->get_original_path() ) {
+            return;
+        }
+
+        // Ecosystem-wide constant, not a name this plugin owns: every cache plugin
+        // looks for this exact spelling, so prefixing it would mean none of them
+        // sees it and the entry page gets cached anyway.
+        if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+            define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- Ecosystem-wide constant read by third-party cache plugins.
+        }
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache plugin hook.
+        do_action( 'litespeed_control_set_nocache', 'Transleti: language auto-detection on root' );
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WP Rocket plugin hook.
+        do_action( 'wp_rocket_no_cache' );
+    }
+
+    /**
      * Register hooks.
      */
     public function register_hooks(): void {
@@ -34,6 +69,19 @@ class Transleti_Language_Detection {
         // visitor has by definition already stated a language. Detect where there is
         // no preference yet, and nowhere else.
         add_action( 'template_redirect', [ $this, 'maybe_redirect' ], 0 );
+
+        // Never let a page cache store the bare root while detection is on.
+        //
+        // Detection answers the same URL differently for each visitor, so a cached
+        // copy freezes whichever language the first visitor happened to get: every
+        // later visitor is handed that one and detection silently stops working.
+        // Reproduced with LiteSpeed: first visitor (Spanish) was redirected to
+        // /es/, and from then on a German visitor got the stored copy instead of
+        // /de/. The site owner would have no way of knowing.
+        //
+        // Declared here rather than left to documentation: most people run a cache
+        // without configuring exclusions, and this must be right by default.
+        add_action( 'template_redirect', [ $this, 'keep_root_uncached' ], 1 );
     }
 
     /**
@@ -44,6 +92,16 @@ class Transleti_Language_Detection {
         if ( is_admin() || wp_doing_ajax() || wp_doing_cron() ) {
             return;
         }
+
+        // Mark the root uncacheable HERE, before anything below can redirect and
+        // exit. The same guard is also hooked at priority 1, but this method runs
+        // at priority 0 and ends in wp_redirect() + exit, so on the root — the one
+        // URL that must never be cached — priority 1 was never reached. Measured
+        // on a live LiteSpeed site: the redirect went out advertising
+        // "public, max-age=604800", which would freeze the first visitor's
+        // language for everyone. The call is self-guarding: it returns
+        // immediately on anything that is not the bare root.
+        $this->keep_root_uncached();
 
         // Skip search engine bots and crawlers. They don't carry cookies between
         // requests, so without this they'd hit the redirect on every crawl of /
@@ -302,6 +360,22 @@ class Transleti_Language_Detection {
         if ( headers_sent() ) {
             return;
         }
+
+        // Only if the visitor does not already carry it.
+        //
+        // Re-sending it on every page view made every translated page
+        // uncacheable: a page cache cannot store a response that sets a cookie,
+        // since the cookie is specific to that visitor. Measured on transleti.com
+        // with LiteSpeed — every page came back uncached and the site was no
+        // faster with caching enabled than without it, because this one header
+        // was on every single response. The cookie only records "this visitor has
+        // been redirected once", so writing it again adds nothing.
+        if ( isset( $_COOKIE[ self::COOKIE_NAME ] ) ) {
+            return;
+        }
+
         setcookie( self::COOKIE_NAME, '1', time() + 86400, '/', '', is_ssl(), true );
+        // Keep this request consistent with what the browser will now hold.
+        $_COOKIE[ self::COOKIE_NAME ] = '1';
     }
 }

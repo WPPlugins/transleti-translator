@@ -520,6 +520,11 @@ class Transleti_Hide_Untranslated_Listings {
     }
 
     private function render_pending_page($post, $current_lang, $default_lang) {
+        // Before the buffers go: closing a cache plugin's output buffer makes it
+        // finalise its caching decision on the spot, so asking afterwards is too
+        // late. See the shared method.
+        Transleti_Seo_Gate::mark_pending_page_uncacheable();
+
         // Clear any output buffers to prevent TranslatePress from processing
         while (ob_get_level() > 0) {
             ob_end_clean();

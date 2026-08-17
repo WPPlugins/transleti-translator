@@ -1742,10 +1742,97 @@ class Transleti_Batch_Translator {
         $this->maybe_translate_post_slug( $post, $iso, $lang_locale );
 
         // 4. Mark ready — SEO gate will now serve the page.
+        $previous_hash = (string) get_post_meta( $post->ID, $hash_key, true );
         update_post_meta( $post->ID, $hash_key, md5( $post->post_content . $post->post_title ) );
         $this->clear_translation_failure( $post->ID, $storage_key );
 
+        // 5. Tell any page cache that this URL just changed — but ONLY when this
+        // is a RE-translation. On a first translation there is nothing cached to
+        // purge: until this moment the URL was answering with the "translation in
+        // progress" gate, which is explicitly uncacheable.
+        //
+        // Purging anyway is far from free. LiteSpeed can only purge a post as a
+        // whole — our own REQUEST_URI rewrite makes every language of a post
+        // share a single URL tag — so each language finishing would drop the
+        // warm copies of all the OTHER languages, which were already correct and
+        // unchanged. On a site filling 40 languages that is 40 needless cold
+        // renders per post, and a cold render is the slowest thing we do.
+        if ( '' !== $previous_hash ) {
+            $this->purge_cached_url( $post, $lang_locale );
+        }
+
         return $new_strings + count( $seo_strings );
+    }
+
+    /**
+     * A page just became translated — drop it from whatever page cache the site runs.
+     *
+     * Not every site has a cache, and this must cost nothing on those that do not:
+     * every call below is either a no-op action nobody listens to, or guarded by
+     * function_exists. Nothing is required, nothing breaks if none is present.
+     *
+     * Why it matters where a cache IS present: until this point the URL was being
+     * served as the "translation in progress" page, or with part of its text still
+     * in the source language. A cache that stored that copy would keep serving it
+     * for the whole lifetime of the entry — so the visitor would go on seeing the
+     * untranslated page long after the translation was ready. That window is worst
+     * on a fresh install, when every language is filling up at once, which is
+     * exactly when a new customer is deciding whether the plugin works.
+     *
+     * Deliberately targeted at the single URL rather than a full purge: this runs
+     * once per post per language, and flushing an entire site's cache that often
+     * would cost far more than it saves.
+     */
+    private function purge_cached_url( \WP_Post $post, string $lang_locale ): void {
+        $converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
+        if ( ! $converter || ! method_exists( $converter, 'get_url_for_language' ) ) {
+            return;
+        }
+
+        $permalink = get_permalink( $post );
+        if ( ! $permalink ) {
+            return;
+        }
+        $url = (string) $converter->get_url_for_language( $lang_locale, $permalink );
+        if ( $url === '' ) {
+            return;
+        }
+
+        /*
+         * LiteSpeed Cache — server-level on LiteSpeed/OpenLiteSpeed hosts.
+         *
+         * Purge by POST, not by URL. LiteSpeed tags a cached page using
+         * $_SERVER['REQUEST_URI'] as it stands when the page is built, and by
+         * then strip_lang_prefix_from_request() has already rewritten it to the
+         * source-language path: the Spanish page at /es/caracteristicas/ is
+         * stored under the tag for /features/. Purging by the translated URL
+         * computes a tag that no stored entry carries, so it silently does
+         * nothing — measured on a live site, the page stayed a cache hit.
+         *
+         * The post tag has no such problem, and it covers every language of the
+         * post at once, which is what we want anyway.
+         */
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache plugin hook.
+        do_action( 'litespeed_purge_post', $post->ID );
+
+        // WP Rocket.
+        if ( function_exists( 'rocket_clean_files' ) ) {
+            rocket_clean_files( [ $url ] );
+        }
+
+        // W3 Total Cache.
+        if ( function_exists( 'w3tc_flush_url' ) ) {
+            w3tc_flush_url( $url );
+        }
+
+        /**
+         * Fires when a URL finishes translating, for any other cache layer.
+         *
+         * @param string $url         The translated URL that just became ready.
+         * @param int    $post_id     Post that was translated.
+         * @param string $lang_locale Target locale, e.g. 'es_ES'.
+         */
+        do_action( 'transleti_translation_ready', $url, $post->ID, $lang_locale );
     }
 
     /**
