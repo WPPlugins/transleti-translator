@@ -93,8 +93,44 @@ class Transleti_Gettext_Manager {
         'wc_get_permalink_structure',
     ];
 
+    /** Per-request memo for is_staff_request(). */
+    private ?bool $staff_request = null;
+
     public function __construct( array $settings ) {
         $this->settings = $settings;
+    }
+
+    /**
+     * Whether this frontend request belongs to someone who can edit the site.
+     *
+     * Staff see interface that visitors never do: the admin bar, "Edit" links,
+     * and the toolbars that SEO, cache and security plugins render only for
+     * them — Rank Math alone contributes "Google PageSpeed Insights",
+     * "Redirection Settings" and "Content AI Tools". Those __() calls happen on
+     * the frontend, so is_admin() is false and they used to be filed as site
+     * content and queued for translation into every language: invisible to
+     * visitors, pure noise in the dictionary, and an inflated string count that
+     * makes the progress bar look stalled.
+     *
+     * Only REGISTRATION is skipped, never serving — a logged-in editor must
+     * still read the site in the language they picked. And nothing is lost:
+     * the crawler fetches pages over plain HTTP with no session, so genuinely
+     * public strings are still discovered.
+     *
+     * Guarded on init because capability checks need the resolved user.
+     */
+    private function is_staff_request(): bool {
+        if ( $this->staff_request !== null ) {
+            return $this->staff_request;
+        }
+
+        if ( ! did_action( 'init' ) || ! function_exists( 'current_user_can' ) ) {
+            return false; // Too early to tell — don't memoise this answer.
+        }
+
+        $this->staff_request = current_user_can( 'edit_posts' );
+
+        return $this->staff_request;
     }
 
     /**
@@ -216,8 +252,9 @@ class Transleti_Gettext_Manager {
             $final = $this->cache[ $key ];
         }
 
-        // Register unknown originals for batch translation.
-        if ( ! isset( $this->known_keys[ $key ] ) && ! isset( $this->cache[ $key ] ) ) {
+        // Register unknown originals for batch translation — but never from a
+        // staff request, whose page is full of admin-only interface strings.
+        if ( ! isset( $this->known_keys[ $key ] ) && ! isset( $this->cache[ $key ] ) && ! $this->is_staff_request() ) {
             $this->register_if_unknown( $original, $domain );
         }
 

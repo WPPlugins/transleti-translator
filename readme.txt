@@ -2,9 +2,9 @@
 Contributors: transleti, grupobouso
 Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.46
+Stable tag: 1.9.47
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,6 +167,12 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.47 =
+* Fix: **translation could sit at 0% forever on a modest hosting plan.** Before starting work, the plugin checked how much memory was left using a fixed allowance rather than a share of what the plan actually provides. On the 128 MB and 256 MB limits that most shared hosting sells, that check could never pass, so the translator stopped before translating a single word — with no error and a progress bar frozen at zero. It now measures against the real limit.
+* Fix: **nothing was translated on servers with a short time limit.** Each run assumed it had 50 seconds. Where the host allows 30, the run was cut off before it could record what it had done, so the next one began again from nothing and the site never moved past the first few strings. A run now sizes itself to the time the server really grants, and always saves its progress before stopping.
+* Fix: **routine upkeep could crowd out the translating.** Checks that repair and top up stored translations ran ahead of the actual work on every single run, and on a site with several languages they could use up the entire run. They now happen every few minutes instead, leaving the time to the part you can see.
+* Fix: **admin-only text is no longer collected for translation.** Toolbar entries added by SEO, caching and security plugins are only ever visible to logged-in editors, but were being stored as if they were part of the public site and counted towards the number of strings still to translate — which made the remaining work look far larger than it was.
+
 = 1.9.46 =
 * New: **works properly alongside caching plugins.** Serving pages from a cache is what makes a site fast, but a translated site has to be careful about which pages get stored. When a page finishes translating, its cached copy is now cleared straight away, so visitors see the new text instead of waiting for the cache to expire on its own.
 * Fix: **the "translation in progress" page could be cached and outlive the translation it was waiting for.** A visitor could be shown that holding page for as long as the cache entry lived — up to a week on some setups — with the finished page sitting right behind it. It is now kept out of the cache in all four setups: on its own, and alongside WPML, Polylang or TranslatePress.
@@ -180,12 +186,12 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Fix: **a translation could arrive cut off half-way and still be published.** When a translation contained quotation marks, everything after the first one could be lost, and the shortened text was stored and shown as if it were complete — a headline could end mid-sentence. Incomplete translations are now rejected and translated again.
 * Fix: text captured while a page was being served in the wrong language is no longer stored as new source text, which was the other way the problem above could start.
 
-= 1.9.44 =
-* Fix: **the whole site could start returning 404 on every page except the front page.** WordPress rebuilds the rewrite rules in .htaccess from your site address, and while a translated page was being served the language ended up written into that file (`RewriteBase /pl/`), so every pretty permalink pointed at a folder that does not exist. Anything that regenerates those rules could trigger it: saving your permalink settings, activating a plugin, or any theme or plugin that refreshes them. Two things made it hard to spot — nothing is written to any log, and the web server keeps serving from the rules it already had in memory, so the site carries on working and only breaks at the next server restart, hours or days later. The language is now kept out of that file whatever regenerates it. **If your site is currently showing 404 on inner pages, open Settings → Permalinks and press Save once after updating; that rewrites the file correctly.**
-
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.47 =
+Important if your translation appears stuck. On common hosting plans the translator could stop before doing any work, or be cut short every run without saving its progress, leaving the bar at 0%. Both are fixed, and admin-only toolbar text no longer counts towards the strings still to translate.
 
 = 1.9.46 =
 Adds support for caching plugins. The "translation in progress" page and the entry page are no longer stored by a cache, and finished translations clear the cached copy of the page.

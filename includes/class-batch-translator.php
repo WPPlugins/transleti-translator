@@ -23,7 +23,12 @@ class Transleti_Batch_Translator {
     private const OPTION_ENABLED   = 'transleti_batch_enabled';
     private const CRON_API_URL     = 'https://api.transleti.com/v1/cron';
     private const CRON_TOKEN_OPT   = 'transleti_cron_token';
-    private const MEMORY_LIMIT_MB  = 128;    // Stop if memory usage exceeds this
+    private const MEMORY_SAFE_RATIO = 0.85;  // Stop once usage passes this share of memory_limit. Must be a RATIO, never a fixed MB headroom — see is_memory_exhausted().
+    private const TIME_BUDGET_RATIO = 0.7;   // Share of the real execution limit a tick may spend, leaving room to persist progress before PHP is killed.
+    private const TIME_BUDGET_MIN   = 5;     // Floor: below this a tick can't complete a single unit of work.
+    private const TIME_BUDGET_MAX   = 50;    // Ceiling: cron fires every minute, never plan past that.
+    private const MAINTENANCE_EVERY = 600;   // Seconds between self-heal / backfill passes — see run_maintenance().
+    private const MAINTENANCE_THROTTLE = 'transleti_maintenance_throttle';
     private const BLOCKED_FAILURE_THRESHOLD = 3; // Consecutive failed translation attempts before flipping `_transleti_blocked_since_{sk}` — gives transient LT errors room to self-resolve before the admin sees a notice.
     private const SEO_MAX_ATTEMPTS = 10;         // Hard ceiling: after this many failed SEO/body attempts for a lang, stop retrying forever — accept whatever translated, keep the rest as source (untranslatable, e.g. brand-only/malformed titles) and finalize the post so it leaves the "blocked >1h" queue. Mirrors the dictionary's LT_FAILED ceiling.
     private const FOREIGN_DETECT_LIMIT = 120;    // Max LT /detect calls per cron run for the foreign-original gate (results cached, so this only bounds first-sight strings).
@@ -31,6 +36,85 @@ class Transleti_Batch_Translator {
 
     /** @var array<string,array{l:string,c:float}>|null Per-run cache of /detect results, keyed by md5(original). Loaded once by reject_foreign_originals(). */
     private ?array $detect_cache = null;
+
+    /**
+     * Seconds this cron tick may spend working.
+     *
+     * Call AFTER attempting set_time_limit(), because the point is to find out
+     * whether that attempt actually took effect: re-reading the ini value is
+     * the only reliable way to tell. Many hosts disable set_time_limit() or cap
+     * it, and under PHP-FPM the process can also be killed by
+     * request_terminate_timeout, which PHP cannot see at all — hence the ratio,
+     * which leaves headroom to persist progress before the axe falls.
+     *
+     * A fixed budget was the bug this replaces: it assumed 50s on every host,
+     * so a site limited to 30s was killed mid-pass, every pass, and never
+     * reached the code that saves progress.
+     */
+    private function get_time_budget(): int {
+        $limit = (int) ini_get( 'max_execution_time' );
+
+        // 0 means "no limit" (typical under WP-CLI / some CLI cron setups).
+        if ( $limit <= 0 ) {
+            return self::TIME_BUDGET_MAX;
+        }
+
+        $budget = (int) floor( $limit * self::TIME_BUDGET_RATIO );
+
+        return max( self::TIME_BUDGET_MIN, min( self::TIME_BUDGET_MAX, $budget ) );
+    }
+
+    /**
+     * Self-heal and backfill passes, rate-limited to one run per
+     * MAINTENANCE_EVERY seconds.
+     *
+     * The gate/purge calls stay grouped with the propagation calls on purpose:
+     * rejecting bad originals must happen before anything copies them across
+     * languages. Because the whole group is throttled together, that ordering
+     * still holds — propagation never runs in a tick where the gate didn't.
+     * The cost of throttling is only latency: pollution captured just after a
+     * pass waits for the next one instead of being cleaned within the minute,
+     * and it cannot be amplified while it waits.
+     */
+    private function run_maintenance( array $lang_keys, $languages ): void {
+        if ( get_transient( self::MAINTENANCE_THROTTLE ) ) {
+            return;
+        }
+        set_transient( self::MAINTENANCE_THROTTLE, 1, self::MAINTENANCE_EVERY );
+
+        // Deterministic self-heal: delete "originals" that are dominated by a
+        // writing system foreign to the source language (cross-language
+        // pollution captured from a native theme/plugin render). Unlike the
+        // /detect gate below it needs no network call, covers EVERY status
+        // (incl. premium/human that the gate deliberately leaves alone) and
+        // both stores, and — by requiring the foreign script to OUTWEIGH the
+        // Latin letters — it never removes legitimate mixed labels such as
+        // "Beijing / 北京". Idempotent and per-table capped.
+        $this->purge_foreign_dominant_originals();
+
+        // Foreign-original gate: reject any dictionary "original" that is
+        // really target-language text a theme/plugin rendered natively (see
+        // reject_foreign_originals). Runs FIRST so the rejected rows are gone
+        // before propagation below could amplify them and before Phase A2
+        // could translate them into garbage.
+        $this->reject_foreign_originals( $lang_keys, $languages );
+
+        // Phase 0: self-heal gettext imbalance. flush_pending_originals()
+        // inserts each render-time string into every CURRENTLY ACTIVE lang,
+        // so a language added later (e.g. nl_NL after months of traffic)
+        // misses the backlog. This pass tops up lagging tables from the
+        // union of all known originals — fully autonomous, no page visits
+        // required. Idempotent: when balanced, all checks pass and we exit
+        // immediately on row-count parity.
+        $this->normalize_exhausted_gettext_rows( $lang_keys, $languages );
+        $this->sync_gettext_across_langs( $lang_keys, $languages );
+
+        // Same autonomous backfill for the dictionary store, so low-traffic
+        // locales stop stalling below 100% waiting for render-time discovery.
+        // Phase 0 inserts are deliberately NOT credited as "translated": they
+        // are pending rows that Phase A will translate on the next pass.
+        $this->sync_dict_across_langs( $lang_keys, $languages );
+    }
 
     /**
      * Check if memory is nearly exhausted.
@@ -41,9 +125,20 @@ class Transleti_Batch_Translator {
             return false; // No limit set
         }
 
-        $memory_usage = memory_get_usage( true );
+        $memory_usage       = memory_get_usage( true );
         $memory_limit_bytes = $this->parse_memory_limit( $memory_limit );
-        $threshold = $memory_limit_bytes - ( self::MEMORY_LIMIT_MB * 1024 * 1024 );
+        if ( $memory_limit_bytes <= 0 ) {
+            return false; // Unparseable — don't block the batch on a guess.
+        }
+
+        // Headroom must be a SHARE of the limit, never a fixed number of MB.
+        // This used to subtract a flat 128 MB, which on a 128M host — the most
+        // common shared-hosting value — put the threshold at exactly 0 bytes.
+        // memory_get_usage() is above 0 from the first line of the request, so
+        // this returned true on every call and run_batch() aborted before doing
+        // any work at all: the batch never translated a single string, and the
+        // site owner saw a progress bar frozen at 0% forever.
+        $threshold = (int) ( $memory_limit_bytes * self::MEMORY_SAFE_RATIO );
 
         return $memory_usage > $threshold;
     }
@@ -259,9 +354,11 @@ class Transleti_Batch_Translator {
         $lang_keys = array_values( $secondary_langs );
 
         // Keep pushing work while the cron tick has budget. WP-Cron runs in a
-        // spawned request separate from user traffic, so using ~50s out of the
-        // 60s interval keeps the Redis queue fed instead of idling 58s/minute.
-        $deadline = time() + 50;
+        // spawned request separate from user traffic, so spending most of the
+        // 60s interval keeps the Redis queue fed instead of idling. The budget
+        // comes from the host's real execution limit, not a fixed number — see
+        // get_time_budget().
+        $deadline = time() + $this->get_time_budget();
 
         // Detect if languages changed - reset to first language
         $saved_langs = $progress['languages'] ?? [];
@@ -293,6 +390,40 @@ class Transleti_Batch_Translator {
         // lang keeps the posts in the "needs work" set, the ID-ASC ordering
         // keeps re-selecting them, and posts further down never get a turn).
         $attempted_ids = [];
+
+        // Bail rather than fatal if the standalone components are missing — the
+        // connector modes (WPML / Polylang / TranslatePress) have their own
+        // batch classes and do not register these. An uncaught error here would
+        // kill the cron tick silently, which is the failure mode this release
+        // exists to remove.
+        if ( ! $query || ! $languages ) {
+            return;
+        }
+
+        // Make sure every language has its tables before any phase touches them.
+        // Once per tick: these are CREATE TABLE IF NOT EXISTS round trips, and
+        // repeating them on every loop iteration bought nothing.
+        foreach ( $lang_keys as $lk ) {
+            $lk_iso = $languages->get_iso_code( $lk );
+            if ( ! $lk_iso ) {
+                continue;
+            }
+            // Pass full locale so normalize_lang_code() creates es_ar for es_AR
+            $query->ensure_table( $lk );
+            Transleti_Activator::create_gettext_table( $lk );
+        }
+
+        // Self-heal and backfill, throttled and OUTSIDE the work loop.
+        //
+        // These passes used to run at the top of every loop iteration, ahead of
+        // any actual translating. They scan every dictionary and gettext table
+        // for every language, so on a site with several languages and a large
+        // backlog they could consume the entire tick — the run was killed before
+        // reaching Phase A, every single time, and not one string was ever
+        // translated. Running them once per tick, and only every few minutes,
+        // leaves the budget to the phases that do the visible work.
+        $this->run_maintenance( $lang_keys, $languages );
+
         while ( time() < $deadline ) {
             if ( $this->is_memory_exhausted() ) {
                 break;
@@ -302,52 +433,6 @@ class Transleti_Batch_Translator {
             // parallel via curl_multi. The LT proxy's Redis workers pick the
             // requests up concurrently, so total wall time ≈ max single-lang
             // call instead of sum-of-langs.
-            foreach ( $lang_keys as $lk ) {
-                $lk_iso = $languages->get_iso_code( $lk );
-                if ( ! $lk_iso ) {
-                    continue;
-                }
-                // Pass full locale so normalize_lang_code() creates es_ar for es_AR
-                $query->ensure_table( $lk );
-                Transleti_Activator::create_gettext_table( $lk );
-            }
-
-            // Deterministic self-heal: delete "originals" that are dominated by a
-            // writing system foreign to the source language (cross-language
-            // pollution captured from a native theme/plugin render). Unlike the
-            // /detect gate below it needs no network call, covers EVERY status
-            // (incl. premium/human that the gate deliberately leaves alone) and
-            // both stores, and — by requiring the foreign script to OUTWEIGH the
-            // Latin letters — it never removes legitimate mixed labels such as
-            // "Beijing / 北京". Idempotent and per-table capped, so safe to run
-            // every batch. Supersedes the one-time upgrade purge for re-buildup.
-            $this->purge_foreign_dominant_originals();
-
-            // Foreign-original gate: reject any dictionary "original" that is
-            // really target-language text a theme/plugin rendered natively (see
-            // reject_foreign_originals). Runs FIRST so the rejected rows are gone
-            // before propagation (Phase 0) could amplify them and before Phase A2
-            // could translate them into garbage.
-            $this->reject_foreign_originals( $lang_keys, $languages );
-
-            // Phase 0: self-heal gettext imbalance. flush_pending_originals()
-            // inserts each render-time string into every CURRENTLY ACTIVE lang,
-            // so a language added later (e.g. nl_NL after months of traffic)
-            // misses the backlog. This pass tops up lagging tables from the
-            // union of all known originals — fully autonomous, no page visits
-            // required. Idempotent: when balanced, all checks pass and we exit
-            // immediately on row-count parity.
-            $this->normalize_exhausted_gettext_rows( $lang_keys, $languages );
-            $phase_0_inserted  = $this->sync_gettext_across_langs( $lang_keys, $languages );
-            // Same autonomous backfill for the dictionary store (throttled to
-            // once per 10 min internally), so low-traffic locales stop stalling
-            // below 100% waiting for render-time discovery.
-            $phase_0_inserted += $this->sync_dict_across_langs( $lang_keys, $languages );
-            if ( $phase_0_inserted > 0 ) {
-                $progress['strings_translated'] = ( $progress['strings_translated'] ?? 0 );
-                // Don't credit phase 0 inserts to "translated" — they're pending
-                // rows that Phase A will translate next iteration.
-            }
             $phase_a_total = $this->process_pending_gettext_all_langs( $lang_keys, $languages );
             if ( $phase_a_total > 0 ) {
                 $progress['strings_translated'] = ( $progress['strings_translated'] ?? 0 ) + $phase_a_total;

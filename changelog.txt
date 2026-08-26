@@ -4,6 +4,12 @@ Transleti Translator — full changelog
 The readme.txt only carries the most recent releases, because WordPress.org
 truncates that section at 5,000 characters. The complete history lives here.
 
+= 1.9.47 =
+* Fix: **translation could sit at 0% forever on a modest hosting plan.** Before starting work, the plugin checked how much memory was left using a fixed allowance rather than a share of what the plan actually provides. On the 128 MB and 256 MB limits that most shared hosting sells, that check could never pass, so the translator stopped before translating a single word — with no error and a progress bar frozen at zero. It now measures against the real limit.
+* Fix: **nothing was translated on servers with a short time limit.** Each run assumed it had 50 seconds. Where the host allows 30, the run was cut off before it could record what it had done, so the next one began again from nothing and the site never moved past the first few strings. A run now sizes itself to the time the server really grants, and always saves its progress before stopping.
+* Fix: **routine upkeep could crowd out the translating.** Checks that repair and top up stored translations ran ahead of the actual work on every single run, and on a site with several languages they could use up the entire run. They now happen every few minutes instead, leaving the time to the part you can see.
+* Fix: **admin-only text is no longer collected for translation.** Toolbar entries added by SEO, caching and security plugins are only ever visible to logged-in editors, but were being stored as if they were part of the public site and counted towards the number of strings still to translate — which made the remaining work look far larger than it was.
+
 = 1.9.46 =
 * New: **works properly alongside caching plugins.** Serving pages from a cache is what makes a site fast, but a translated site has to be careful about which pages get stored. When a page finishes translating, its cached copy is now cleared straight away, so visitors see the new text instead of waiting for the cache to expire on its own.
 * Fix: **the "translation in progress" page could be cached and outlive the translation it was waiting for.** A visitor could be shown that holding page for as long as the cache entry lived — up to a week on some setups — with the finished page sitting right behind it. It is now kept out of the cache in all four setups: on its own, and alongside WPML, Polylang or TranslatePress.
