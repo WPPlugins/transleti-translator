@@ -81,6 +81,70 @@
             row.remove();
         });
 
+        // Interface strings: report, then (only if the report says so) remove.
+        var adminStringsCount = 0;
+
+        $('#transleti-admin-strings-check').on('click', function(e) {
+            e.preventDefault();
+            var btn = $(this);
+            var out = $('#transleti-admin-strings-result');
+            btn.prop('disabled', true);
+            out.html('<p>' + 'Checking…' + '</p>');
+
+            $.post(transletiSettings.ajaxUrl, {
+                action: 'transleti_admin_strings_report',
+                nonce: transletiSettings.nonce
+            }).done(function(response) {
+                if (!response.success) {
+                    out.html('<p>' + ((response.data && response.data.message) || 'Failed') + '</p>');
+                    return;
+                }
+                var d = response.data;
+                if (!d.ready) {
+                    $('#transleti-admin-strings-remove').hide();
+                    out.html('<p>' + d.reason + '</p>');
+                    return;
+                }
+                adminStringsCount = d.unseen;
+                var html = '<p><strong>' + d.unseen + '</strong> of ' + d.total +
+                    ' stored strings have never appeared on a public page.</p>';
+                if (d.samples && d.samples.length) {
+                    html += '<ul style="margin-left:1.5em;list-style:disc;">';
+                    for (var i = 0; i < d.samples.length; i++) {
+                        html += '<li><code>' + $('<div>').text(d.samples[i].original).html() +
+                                '</code> <em>(' + $('<div>').text(d.samples[i].domain).html() + ')</em></li>';
+                    }
+                    html += '</ul>';
+                }
+                out.html(html);
+                $('#transleti-admin-strings-remove').toggle(d.unseen > 0);
+            }).fail(function(xhr, status) {
+                out.html('<p>Error: ' + status + '</p>');
+            }).always(function() {
+                btn.prop('disabled', false);
+            });
+        });
+
+        $('#transleti-admin-strings-remove').on('click', function(e) {
+            e.preventDefault();
+            if (!confirm('Remove ' + adminStringsCount + ' strings that never appear on your site? Translations you edited by hand are kept.')) return;
+            var btn = $(this);
+            btn.prop('disabled', true);
+
+            $.post(transletiSettings.ajaxUrl, {
+                action: 'transleti_admin_strings_remove',
+                nonce: transletiSettings.nonce
+            }).done(function(response) {
+                var msg = (response.data && response.data.message) || (response.success ? 'Done' : 'Failed');
+                $('#transleti-admin-strings-result').html('<p>' + msg + '</p>');
+                if (response.success) btn.hide();
+            }).fail(function(xhr, status) {
+                $('#transleti-admin-strings-result').html('<p>Error: ' + status + '</p>');
+            }).always(function() {
+                btn.prop('disabled', false);
+            });
+        });
+
         // Empty language button
         $('#transleti-active-languages').on('click', '.transleti-empty-lang', function(e) {
             e.preventDefault();

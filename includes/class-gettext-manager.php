@@ -96,6 +96,12 @@ class Transleti_Gettext_Manager {
     /** Per-request memo for is_staff_request(). */
     private ?bool $staff_request = null;
 
+    /** Per-request memo for is_crawler_request(). */
+    private ?bool $crawler_request = null;
+
+    /** Keys seen on a public page this request, flushed at shutdown. */
+    private array $pending_seen = [];
+
     public function __construct( array $settings ) {
         $this->settings = $settings;
     }
@@ -258,6 +264,10 @@ class Transleti_Gettext_Manager {
             $this->register_if_unknown( $original, $domain );
         }
 
+        // Record that this string really does appear on the public site. Only
+        // counts during a crawl, which renders exactly what a visitor sees.
+        $this->mark_seen_publicly( $key );
+
         // Wrap only when the page output buffer is active AND we're not inside
         // a blacklisted call frame. Otherwise return the plain final text.
         if ( empty( $GLOBALS['transleti_output_buffer_started'] ) || $this->is_in_blacklist_callstack() ) {
@@ -363,6 +373,48 @@ class Transleti_Gettext_Manager {
     }
 
     /**
+     * Whether this request is the plugin's own crawler fetching a public page.
+     *
+     * The crawler asks for pages over plain HTTP with no cookies, so what it
+     * renders is exactly what an anonymous visitor sees. That makes it the one
+     * reliable witness to whether a string belongs to the public site: text
+     * that only ever appears for a logged-in editor — the toolbars that SEO,
+     * cache and security plugins add — is never emitted during a crawl.
+     *
+     * Recognised by the user agent the crawler sets on its own requests.
+     */
+    private function is_crawler_request(): bool {
+        if ( $this->crawler_request !== null ) {
+            return $this->crawler_request;
+        }
+
+        $agent = isset( $_SERVER['HTTP_USER_AGENT'] )
+            ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) )
+            : '';
+
+        $this->crawler_request = ( $agent !== '' && (
+            strpos( $agent, 'Transleti-Batch/' ) !== false
+            || strpos( $agent, 'TRP-Crawler/' ) !== false
+        ) );
+
+        return $this->crawler_request;
+    }
+
+    /**
+     * Note that a string was rendered on a public page, for later cleanup of
+     * the interface text that never is. Batched: gettext fires thousands of
+     * times per page, so the keys are collected here and written in one
+     * statement at shutdown.
+     */
+    private function mark_seen_publicly( string $key ): void {
+        if ( isset( $this->pending_seen[ $key ] ) || ! $this->is_crawler_request() ) {
+            return;
+        }
+        $this->pending_seen[ $key ] = true;
+        $this->ensure_shutdown_flush();
+    }
+
+    /**
      * Register a shutdown hook once per request to flush pending gettext originals.
      */
     private function ensure_shutdown_flush(): void {
@@ -371,6 +423,53 @@ class Transleti_Gettext_Manager {
         }
         $this->shutdown_registered = true;
         add_action( 'shutdown', [ $this, 'flush_pending_originals' ] );
+        add_action( 'shutdown', [ $this, 'flush_seen_publicly' ] );
+    }
+
+    /**
+     * Write the "seen on a public page" stamps collected during this request.
+     *
+     * One UPDATE per language table, never one per string. Only stamps rows
+     * whose mark is already older than a day, so a busy crawl does not rewrite
+     * the same rows over and over.
+     */
+    public function flush_seen_publicly(): void {
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+        if ( empty( $this->pending_seen ) ) {
+            return;
+        }
+
+        global $wpdb;
+        $core          = Transleti_Core::get_instance();
+        $languages_obj = $core ? $core->get_component( 'languages' ) : null;
+        if ( ! $languages_obj ) {
+            return;
+        }
+
+        global $transleti_current_language;
+        $storage = $transleti_current_language ? $languages_obj->get_storage_key( $transleti_current_language ) : '';
+        if ( ! $storage ) {
+            return;
+        }
+
+        $table = $wpdb->prefix . 'transleti_gettext_' . $storage;
+        $keys  = array_keys( $this->pending_seen );
+        $this->pending_seen = [];
+
+        // Keys are md5 hashes of original|domain, but the table stores the text,
+        // so match on the same expression the cache is keyed by.
+        $now         = time();
+        $cutoff      = $now - DAY_IN_SECONDS;
+        $placeholders = implode( ',', array_fill( 0, count( $keys ), '%s' ) );
+        $params      = array_merge( [ $now ], $keys, [ $cutoff ] );
+
+        $wpdb->query( $wpdb->prepare(
+            "UPDATE `{$table}` SET last_public = %d
+             WHERE MD5(CONCAT(original, '|', domain)) IN ({$placeholders})
+             AND last_public < %d",
+            ...$params
+        ) );
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
     }
 
     /**

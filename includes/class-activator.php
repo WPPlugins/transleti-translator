@@ -244,14 +244,57 @@ class Transleti_Activator {
             status tinyint(2) DEFAULT 0,
             attempts tinyint(2) NOT NULL DEFAULT 0,
             original_id bigint(20) DEFAULT NULL,
+            last_public int(10) unsigned NOT NULL DEFAULT 0,
             PRIMARY KEY (id),
             INDEX idx_domain (domain),
             INDEX idx_original (original(100)),
-            INDEX idx_status_attempts (status, attempts)
+            INDEX idx_status_attempts (status, attempts),
+            INDEX idx_last_public (last_public)
         ) {$charset_collate};";
 
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         dbDelta( $sql );
+    }
+
+    /**
+     * Add the `last_public` column to existing gettext tables (created before
+     * v1.9.49). Idempotent — skips tables that already have the column.
+     *
+     * The column records the last time a string was served while the plugin's
+     * own crawler was rendering a public page with no session. That is the only
+     * dependable evidence that a string belongs to the visible site: interface
+     * text added by SEO, cache or security plugins is only ever emitted for a
+     * logged-in editor, so it never gets stamped. Strings collected before
+     * v1.9.47 (which stopped capturing them in the first place) can then be
+     * identified and removed instead of padding the outstanding count forever.
+     *
+     * Stamps the moment tracking starts, so the cleanup can refuse to run until
+     * a full crawl has had time to mark the genuinely public strings.
+     */
+    public static function add_last_public_column_to_gettext_tables(): void {
+        global $wpdb;
+        // Idempotent migration run only on plugin upgrade — schema changes here are intentional.
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+        $tables = $wpdb->get_col(
+            $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'transleti_gettext_%' )
+        );
+        $changed = false;
+        foreach ( $tables as $table ) {
+            if ( substr( $table, -10 ) === '_originals' ) {
+                continue; // Different schema.
+            }
+            $has = $wpdb->get_var( "SHOW COLUMNS FROM `{$table}` LIKE 'last_public'" );
+            if ( $has ) {
+                continue;
+            }
+            $wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN last_public int(10) unsigned NOT NULL DEFAULT 0, ADD INDEX idx_last_public (last_public)" );
+            $changed = true;
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+
+        if ( $changed && ! get_option( 'transleti_public_seen_since' ) ) {
+            update_option( 'transleti_public_seen_since', time(), false );
+        }
     }
 
     /**

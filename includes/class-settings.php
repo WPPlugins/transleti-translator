@@ -2699,6 +2699,22 @@ class Transleti_Settings {
 
         <hr class="transleti-section-divider" />
 
+        <h3 class="transleti-section-title"><?php esc_html_e( 'Interface strings', 'transleti-translator' ); ?></h3>
+        <p class="description">
+            <?php esc_html_e( 'Some plugins add text that only logged-in editors ever see, such as their own toolbar entries. Earlier versions collected that text as if it were part of your site, which inflates the number of strings still to translate. This checks which stored strings have never appeared on a public page and lets you remove them. Translations you edited by hand are always kept.', 'transleti-translator' ); ?>
+        </p>
+        <p>
+            <button type="button" class="button" id="transleti-admin-strings-check">
+                <?php esc_html_e( 'Check for admin-only strings', 'transleti-translator' ); ?>
+            </button>
+            <button type="button" class="button button-secondary" id="transleti-admin-strings-remove" style="display:none;">
+                <?php esc_html_e( 'Remove them', 'transleti-translator' ); ?>
+            </button>
+        </p>
+        <div id="transleti-admin-strings-result"></div>
+
+        <hr class="transleti-section-divider" />
+
         <h3 class="transleti-section-title"><?php esc_html_e( 'Add Language', 'transleti-translator' ); ?></h3>
         <div class="transleti-add-language">
             <select id="transleti-add-language-select">

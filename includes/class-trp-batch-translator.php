@@ -31,6 +31,7 @@ class Transleti_TRP_Batch_Translator {
 
     /** Pages to crawl per cron run (string discovery) */
     const CRAWL_BATCH_SIZE = 50;
+    const MAX_CRAWL_FAILS = 3;   // Tries before a page stops blocking the queue — see crawl_pages().
 
     /** Max seconds for crawl phase */
     const CRAWL_TIME_BUDGET = 60;
@@ -863,10 +864,60 @@ class Transleti_TRP_Batch_Translator {
         return (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$table}`") === 0;
     }
 
+    /**
+     * Build the URL to crawl for one page in one language.
+     *
+     * Derives scheme and host from the stored URL itself instead of calling
+     * home_url(). That call is FILTERED by TranslatePress, so it can return the
+     * current language's home ("http://example.com/en_us") while the stored
+     * permalinks were normalised to https and carry no language prefix. The old
+     * code did str_replace(home_url(), '', $url) and, when the two disagreed,
+     * the replacement silently did nothing: the "path" ended up being the whole
+     * URL and the crawler requested "https://site/es_es" + "https://site/page/",
+     * which 404s. Every page failed, nothing was ever marked, and the crawl
+     * stopped dead while still looking busy.
+     *
+     * Any language prefix already present is stripped before the target one is
+     * added, so the result is correct whether or not the default language has a
+     * prefix of its own — and a stale cached URL list can no longer produce a
+     * double prefix.
+     *
+     * @param string   $url       Stored absolute permalink.
+     * @param string   $lang_slug URL slug of the language to crawl.
+     * @param string[] $url_slugs All configured language slugs.
+     * @return string Absolute URL, or '' if the stored URL is unusable.
+     */
+    private function build_crawl_url($url, $lang_slug, $url_slugs) {
+        $parts = wp_parse_url($url);
+        if (empty($parts['host'])) {
+            return '';
+        }
+
+        $scheme = isset($parts['scheme']) ? $parts['scheme'] : 'https';
+        $base   = $scheme . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        $path   = isset($parts['path']) ? $parts['path'] : '/';
+
+        // Drop a leading language segment, whichever language it belongs to.
+        foreach ($url_slugs as $slug) {
+            $slug = trim((string) $slug, '/');
+            if ($slug === '') {
+                continue;
+            }
+            if (preg_match('#^/' . preg_quote($slug, '#') . '(/|$)#i', $path)) {
+                $path = substr($path, strlen($slug) + 1);
+                break;
+            }
+        }
+
+        $path = '/' . ltrim($path, '/');
+        $tail = isset($parts['query']) && $parts['query'] !== '' ? '?' . $parts['query'] : '';
+
+        return $base . '/' . trim($lang_slug, '/') . $path . $tail;
+    }
+
     private function crawl_pages($default, $langs, $settings) {
         $crawl_state = get_option('transleti_trp_crawl_state', array());
         $url_slugs = isset($settings['url-slugs']) ? $settings['url-slugs'] : array();
-        $default_slug = isset($url_slugs[$default]) ? $url_slugs[$default] : strtolower($default);
         $now = time();
 
         // Build list of target languages
@@ -921,6 +972,11 @@ class Transleti_TRP_Batch_Translator {
         $n_langs = count($target_langs);
         $crawled = 0;
         $batch = self::CRAWL_BATCH_SIZE;
+        $crawl_fails = get_option('transleti_trp_crawl_fails', array());
+        if (!is_array($crawl_fails)) {
+            $crawl_fails = array();
+        }
+        $state_dirty = false;
 
         // Rotate through languages
         $crawl_start = microtime(true);
@@ -935,7 +991,6 @@ class Transleti_TRP_Batch_Translator {
             $per_lang = max(1, (int) ceil(($batch - $crawled) / max(1, $n_langs - $attempt)));
 
             $lang_crawled = 0;
-            $site_url = rtrim(home_url(), '/');
             foreach ($urls as $page) {
                 if ($lang_crawled >= $per_lang) break;
                 if ((microtime(true) - $crawl_start) >= self::CRAWL_TIME_BUDGET) break;
@@ -947,15 +1002,9 @@ class Transleti_TRP_Batch_Translator {
                     continue;
                 }
 
-                // Build translated URL: handle both cases where default
-                // language has a URL prefix and where it doesn't
-                if (strpos($page['url'], "/{$default_slug}/") !== false) {
-                    // Default language slug is in the URL — replace it
-                    $translated_url = str_replace("/{$default_slug}/", "/{$lang_slug}/", $page['url']);
-                } else {
-                    // No default language prefix — prepend target language slug
-                    $path = str_replace($site_url, '', $page['url']);
-                    $translated_url = $site_url . '/' . $lang_slug . $path;
+                $translated_url = $this->build_crawl_url($page['url'], $lang_slug, $url_slugs);
+                if ($translated_url === '') {
+                    continue;
                 }
 
                 $response = wp_remote_get($translated_url, array(
@@ -969,15 +1018,43 @@ class Transleti_TRP_Batch_Translator {
                     $crawl_state[$key] = $now;
                     $crawled++;
                     $lang_crawled++;
+                    unset($crawl_fails[$key]);
+                    $state_dirty = true;
+                } else {
+                    // A page that cannot be fetched must NOT be retried forever.
+                    // Only successes used to be recorded, so one permanently broken
+                    // URL (a redirect loop, a 404, a plugin fatal) stayed at the head
+                    // of the queue and every later page waited behind it — the crawl
+                    // looked alive while advancing nothing. After MAX_CRAWL_FAILS
+                    // tries the page is marked as visited so the queue moves on; the
+                    // normal CRAWL_INTERVAL will bring it back later, by which time
+                    // whatever broke it may well be fixed.
+                    $crawl_fails[$key] = (isset($crawl_fails[$key]) ? (int) $crawl_fails[$key] : 0) + 1;
+                    if ($crawl_fails[$key] >= self::MAX_CRAWL_FAILS) {
+                        $crawl_state[$key] = $now;
+                        unset($crawl_fails[$key]);
+                        $lang_crawled++; // counts as "dealt with" so the per-language slice advances
+                    }
+                    $state_dirty = true;
                 }
 
                 usleep(10000); // 10ms between requests
             }
         }
 
-        if ($crawled > 0) {
+        if ($state_dirty) {
             update_option('transleti_trp_crawl_state', $crawl_state, false);
-            update_option('transleti_trp_crawl_lang_idx', ($crawl_lang_idx + 1) % $n_langs, false);
+            update_option('transleti_trp_crawl_fails', $crawl_fails, false);
+        }
+
+        // Rotate the language on EVERY run, not only on a successful one. This
+        // used to sit inside "if ($crawled > 0)", so a language whose pages all
+        // failed kept the index pinned to itself: it was picked first again on
+        // the next run, burned the whole time budget failing again, and the
+        // languages behind it never got a turn.
+        update_option('transleti_trp_crawl_lang_idx', ($crawl_lang_idx + 1) % $n_langs, false);
+
+        if ($crawled > 0) {
             transleti_log(sprintf('[Transleti-TRP-Batch] Crawled %d pages for string discovery', $crawled));
         }
     }

@@ -29,6 +29,9 @@ class Transleti_Batch_Translator {
     private const TIME_BUDGET_MAX   = 50;    // Ceiling: cron fires every minute, never plan past that.
     private const MAINTENANCE_EVERY = 600;   // Seconds between self-heal / backfill passes — see run_maintenance().
     private const MAINTENANCE_THROTTLE = 'transleti_maintenance_throttle';
+    private const ADMIN_STRINGS_MIN_TRACKING   = 2 * DAY_IN_SECONDS; // Evidence must have had time to accumulate before "never seen" means anything.
+    private const ADMIN_STRINGS_MIN_SEEN_RATIO = 0.4;                // A crawl must have marked a real share of the table, or "unseen" just means "not reached yet".
+    private const ADMIN_STRINGS_SAMPLE         = 12;                 // Examples shown before the admin confirms.
     private const BLOCKED_FAILURE_THRESHOLD = 3; // Consecutive failed translation attempts before flipping `_transleti_blocked_since_{sk}` — gives transient LT errors room to self-resolve before the admin sees a notice.
     private const SEO_MAX_ATTEMPTS = 10;         // Hard ceiling: after this many failed SEO/body attempts for a lang, stop retrying forever — accept whatever translated, keep the rest as source (untranslatable, e.g. brand-only/malformed titles) and finalize the post so it leaves the "blocked >1h" queue. Mirrors the dictionary's LT_FAILED ceiling.
     private const FOREIGN_DETECT_LIMIT = 120;    // Max LT /detect calls per cron run for the foreign-original gate (results cached, so this only bounds first-sight strings).
@@ -195,6 +198,8 @@ class Transleti_Batch_Translator {
         add_action( 'wp_ajax_transleti_batch_status', [ $this, 'ajax_status' ] );
         add_action( 'wp_ajax_transleti_check_cron_status', [ $this, 'ajax_cron_status' ] );
         add_action( 'wp_ajax_transleti_empty_language', [ $this, 'ajax_empty_language' ] );
+        add_action( 'wp_ajax_transleti_admin_strings_report', [ $this, 'ajax_admin_strings_report' ] );
+        add_action( 'wp_ajax_transleti_admin_strings_remove', [ $this, 'ajax_admin_strings_remove' ] );
 
         // Register custom cron interval FIRST (must be before wp_schedule_event)
         add_filter( 'cron_schedules', [ $this, 'add_cron_interval' ] );
@@ -3168,6 +3173,197 @@ class Transleti_Batch_Translator {
     /**
      * Empty all translations for a specific language and restart batch.
      */
+    /**
+     * Languages whose gettext table can be examined for admin-only strings.
+     *
+     * @return array<string,string> storage key => language code
+     */
+    private function get_gettext_storage_keys(): array {
+        $core      = Transleti_Core::get_instance();
+        $languages = $core ? $core->get_component( 'languages' ) : null;
+        if ( ! $languages ) {
+            return [];
+        }
+
+        $default = $this->settings['default_language'] ?? 'en_US';
+        $out     = [];
+        foreach ( (array) ( $this->settings['translation_languages'] ?? [] ) as $lang ) {
+            if ( $lang === $default ) {
+                continue;
+            }
+            $storage = $languages->get_storage_key( $lang );
+            if ( $storage ) {
+                $out[ $storage ] = $lang;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Count the strings that have never appeared on a public page.
+     *
+     * Deliberately reports rather than deletes. Two guards decide whether the
+     * answer can be trusted at all:
+     *
+     *  - Tracking must have been running long enough for a crawl to have swept
+     *    the site. Straight after the upgrade nothing is marked yet, so every
+     *    string would look admin-only and the cleanup would wipe the lot.
+     *  - A useful share of the table must already be marked. If a site's crawl
+     *    is broken or has not reached this language, "never seen" means "not
+     *    looked at yet", which is not the same thing.
+     *
+     * @return array{ready:bool,reason:string,total:int,seen:int,unseen:int,samples:array,per_language:array}
+     */
+    private function build_admin_strings_report(): array {
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        global $wpdb;
+
+        $out = [
+            'ready'        => false,
+            'reason'       => '',
+            'total'        => 0,
+            'seen'         => 0,
+            'unseen'       => 0,
+            'samples'      => [],
+            'per_language' => [],
+        ];
+
+        $since = (int) get_option( 'transleti_public_seen_since', 0 );
+        if ( $since === 0 ) {
+            $out['reason'] = __( 'Tracking has not started yet.', 'transleti-translator' );
+            return $out;
+        }
+
+        $elapsed = time() - $since;
+        foreach ( $this->get_gettext_storage_keys() as $storage => $lang ) {
+            $table = $wpdb->prefix . 'transleti_gettext_' . $storage;
+            $row = $wpdb->get_row( "SELECT COUNT(*) total, SUM(last_public > 0) seen FROM `{$table}`", ARRAY_A );
+            if ( ! $row ) {
+                continue;
+            }
+            $total = (int) $row['total'];
+            $seen  = (int) $row['seen'];
+            $out['total'] += $total;
+            $out['seen']  += $seen;
+            $out['per_language'][ $lang ] = [ 'total' => $total, 'seen' => $seen ];
+        }
+
+        $out['unseen'] = max( 0, $out['total'] - $out['seen'] );
+
+        if ( $elapsed < self::ADMIN_STRINGS_MIN_TRACKING ) {
+            $out['reason'] = __( 'Still gathering evidence — check back once the site has been crawled again.', 'transleti-translator' );
+            return $out;
+        }
+
+        if ( $out['total'] === 0 || $out['seen'] < ( $out['total'] * self::ADMIN_STRINGS_MIN_SEEN_RATIO ) ) {
+            $out['reason'] = __( 'Not enough of your site has been crawled yet to tell which strings are admin-only.', 'transleti-translator' );
+            return $out;
+        }
+
+        $out['ready'] = true;
+        $out['samples'] = $this->get_admin_strings_samples();
+
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        return $out;
+    }
+
+    /**
+     * A handful of never-seen strings, so the admin can sanity-check the list
+     * before agreeing to delete anything.
+     *
+     * @return array<int,array{original:string,domain:string}>
+     */
+    private function get_admin_strings_samples(): array {
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        global $wpdb;
+
+        $samples = [];
+        foreach ( array_keys( $this->get_gettext_storage_keys() ) as $storage ) {
+            $table = $wpdb->prefix . 'transleti_gettext_' . $storage;
+            $rows = $wpdb->get_results( $wpdb->prepare(
+                "SELECT original, domain FROM `{$table}`
+                 WHERE last_public = 0 AND status NOT IN ( %d, %d )
+                 ORDER BY id ASC LIMIT %d",
+                Transleti_Query::HUMAN_REVIEWED,
+                Transleti_Query::PREMIUM_TRANSLATED,
+                self::ADMIN_STRINGS_SAMPLE
+            ), ARRAY_A );
+            foreach ( (array) $rows as $r ) {
+                $samples[] = [
+                    'original' => mb_substr( (string) $r['original'], 0, 80 ),
+                    'domain'   => (string) $r['domain'],
+                ];
+            }
+            if ( count( $samples ) >= self::ADMIN_STRINGS_SAMPLE ) {
+                break;
+            }
+        }
+
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        return array_slice( $samples, 0, self::ADMIN_STRINGS_SAMPLE );
+    }
+
+    /**
+     * Report on admin-only strings (read-only).
+     */
+    public function ajax_admin_strings_report(): void {
+        $nonce = isset( $_POST['nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['nonce'] ) ) : '';
+        if ( $nonce === '' || ! wp_verify_nonce( $nonce, 'transleti_settings' ) ) {
+            wp_send_json_error( [ 'message' => __( 'Security check failed.', 'transleti-translator' ) ] );
+        }
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( [ 'message' => __( 'You do not have permission to do this.', 'transleti-translator' ) ] );
+        }
+
+        wp_send_json_success( $this->build_admin_strings_report() );
+    }
+
+    /**
+     * Delete the strings that have never appeared on a public page.
+     *
+     * Refuses unless the report says the evidence is trustworthy, and never
+     * touches a string someone has translated by hand or that the premium
+     * engine produced — those are worth keeping even if a crawl never saw them.
+     */
+    public function ajax_admin_strings_remove(): void {
+        // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        global $wpdb;
+
+        $nonce = isset( $_POST['nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['nonce'] ) ) : '';
+        if ( $nonce === '' || ! wp_verify_nonce( $nonce, 'transleti_settings' ) ) {
+            wp_send_json_error( [ 'message' => __( 'Security check failed.', 'transleti-translator' ) ] );
+        }
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( [ 'message' => __( 'You do not have permission to do this.', 'transleti-translator' ) ] );
+        }
+
+        $report = $this->build_admin_strings_report();
+        if ( empty( $report['ready'] ) ) {
+            wp_send_json_error( [ 'message' => $report['reason'] ] );
+        }
+
+        $deleted = 0;
+        foreach ( array_keys( $this->get_gettext_storage_keys() ) as $storage ) {
+            $table = $wpdb->prefix . 'transleti_gettext_' . $storage;
+            $n = $wpdb->query( $wpdb->prepare(
+                "DELETE FROM `{$table}` WHERE last_public = 0 AND status NOT IN ( %d, %d )",
+                Transleti_Query::HUMAN_REVIEWED,
+                Transleti_Query::PREMIUM_TRANSLATED
+            ) );
+            if ( $n ) {
+                $deleted += (int) $n;
+            }
+        }
+
+        wp_send_json_success( [
+            'deleted' => $deleted,
+            /* translators: %s: number of strings removed */
+            'message' => sprintf( __( 'Removed %s interface strings that never appear on your site.', 'transleti-translator' ), number_format_i18n( $deleted ) ),
+        ] );
+        // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    }
+
     public function ajax_empty_language(): void {
         // Verify nonce manually (AJAX sends 'nonce' not '_wpnonce').
         // wp_verify_nonce is pluggable, so the input must be unslashed and

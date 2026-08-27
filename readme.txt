@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.47
+Stable tag: 1.9.48
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,28 +167,25 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.48 =
+* New: **remove interface text that only administrators ever see.** Some plugins add their own toolbar entries and settings labels, which only appear when an editor is logged in. Earlier versions collected that text along with the rest of your site, so it counted towards the strings still to translate and made the remaining work look far larger than it was. Under *Settings → Transleti Translator* you can now check how many stored strings have never appeared on a public page, see examples of them, and remove them in one go. Translations you edited by hand are never touched, and nothing is removed until you ask for it.
+* Fix: **translation could stop for good on sites running TranslatePress.** The addresses used to visit your pages and collect their text were built from a value that TranslatePress rewrites, so they came out malformed — every visit failed, and because only successful visits were recorded, the same pages were retried forever while the rest of the site waited behind them. Progress simply froze, with no error anywhere and the plugin still reporting itself as running. Addresses are now built from the page's own address, and any language already in it is handled correctly.
+* Fix: **one unreachable page no longer blocks all the others.** A page that cannot be fetched — a redirect loop, a deleted page, an error from another plugin — is now set aside after a few attempts and retried on the next scheduled pass, instead of holding up the queue indefinitely.
+* Fix: **languages now take turns even when a pass finds nothing to do.** The rotation only advanced after a successful pass, so a language whose pages were all failing kept its place at the front and the languages behind it never got their turn.
+
 = 1.9.47 =
 * Fix: **translation could sit at 0% forever on a modest hosting plan.** Before starting work, the plugin checked how much memory was left using a fixed allowance rather than a share of what the plan actually provides. On the 128 MB and 256 MB limits that most shared hosting sells, that check could never pass, so the translator stopped before translating a single word — with no error and a progress bar frozen at zero. It now measures against the real limit.
 * Fix: **nothing was translated on servers with a short time limit.** Each run assumed it had 50 seconds. Where the host allows 30, the run was cut off before it could record what it had done, so the next one began again from nothing and the site never moved past the first few strings. A run now sizes itself to the time the server really grants, and always saves its progress before stopping.
 * Fix: **routine upkeep could crowd out the translating.** Checks that repair and top up stored translations ran ahead of the actual work on every single run, and on a site with several languages they could use up the entire run. They now happen every few minutes instead, leaving the time to the part you can see.
 * Fix: **admin-only text is no longer collected for translation.** Toolbar entries added by SEO, caching and security plugins are only ever visible to logged-in editors, but were being stored as if they were part of the public site and counted towards the number of strings still to translate — which made the remaining work look far larger than it was.
 
-= 1.9.46 =
-* New: **works properly alongside caching plugins.** Serving pages from a cache is what makes a site fast, but a translated site has to be careful about which pages get stored. When a page finishes translating, its cached copy is now cleared straight away, so visitors see the new text instead of waiting for the cache to expire on its own.
-* Fix: **the "translation in progress" page could be cached and outlive the translation it was waiting for.** A visitor could be shown that holding page for as long as the cache entry lived — up to a week on some setups — with the finished page sitting right behind it. It is now kept out of the cache in all four setups: on its own, and alongside WPML, Polylang or TranslatePress.
-* Fix: **the entry page could get stuck in the first visitor's language.** With automatic language detection and a cache in front, the first visitor's redirect could be stored and then handed to everyone else, so a German visitor landed in Spanish. The entry page is no longer cached while detection is switched on.
-* Fix: **the "Test connection" button reported a failure when running alongside WPML, Polylang or TranslatePress**, against a translation server that was answering perfectly.
-
-= 1.9.45 =
-* New: **four more English variants — Canada, Ireland, New Zealand and Singapore.** Each gets its own address, its own hreflang tag and its own stored translations, so a search engine can serve the right one to each market instead of collapsing them into a single page. Canadian English is treated properly rather than as a copy of British: it takes "colour", "centre", "travelled" and "licence", but keeps "organize", "realize" and "analyze", which is how Canada actually writes.
-* Fix: **text your theme or plugins had already translated was being translated a second time.** If a theme ships its own Spanish, German or French wording, that wording was being picked up as if it were your original English and sent to be translated again — so a menu item could drift from the theme's own phrasing into a second-hand version of it, and the same text piled up in the stored translations of every language. Interface text now goes through a single path, whichever theme you use.
-* Fix: **currency symbols were being translated.** The currency selector lists every currency in every language, so a bare symbol like "kr" reached the engine with no context and came back as something else entirely — in some languages a whole unrelated word. Symbols and currency abbreviations are now left exactly as they are.
-* Fix: **a translation could arrive cut off half-way and still be published.** When a translation contained quotation marks, everything after the first one could be lost, and the shortened text was stored and shown as if it were complete — a headline could end mid-sentence. Incomplete translations are now rejected and translated again.
-* Fix: text captured while a page was being served in the wrong language is no longer stored as new source text, which was the other way the problem above could start.
 
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.48 =
+Important for TranslatePress users: translation could freeze permanently, because the pages used to collect text were requested with malformed addresses and one unreachable page blocked every other. Also removes admin-only interface text collected by mistake.
 
 = 1.9.47 =
 Important if your translation appears stuck. On common hosting plans the translator could stop before doing any work, or be cut short every run without saving its progress, leaving the bar at 0%. Both are fixed, and admin-only toolbar text no longer counts towards the strings still to translate.

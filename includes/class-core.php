@@ -903,6 +903,7 @@ class Transleti_Core {
         Transleti_Activator::create_image_translations_table();
         Transleti_Activator::add_attempts_column_to_gettext_tables();
         Transleti_Activator::add_attempts_column_to_dictionary_tables();
+        Transleti_Activator::add_last_public_column_to_gettext_tables();
         Transleti_Activator::requeue_failed_translations();
         Transleti_Activator::create_premium_queue_table();
         Transleti_Activator::add_chunk_columns_to_premium_queue();
