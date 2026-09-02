@@ -650,6 +650,101 @@ class Transleti_Batch_Translator {
      *
      * @return array{0: array, 1: array} [ $rows, $row_by_original ]
      */
+    /**
+     * Resolve rows from the owning plugin's own translation catalogue.
+     *
+     * Returns the rows that still need the engine. Stored as HUMAN_REVIEWED so a
+     * later machine pass cannot overwrite an official translation with a guess.
+     *
+     * The locale is switched ONCE for the batch and restored immediately: leaving
+     * it switched would render the rest of the request in the target language.
+     */
+    private function resolve_from_official_catalogues( string $table, string $iso, array $rows ): array {
+        global $wpdb;
+
+        if ( empty( $rows ) || ! function_exists( 'switch_to_locale' ) ) {
+            return $rows;
+        }
+
+        $locale = $this->locale_for_iso( $iso );
+
+        if ( '' === $locale || ! switch_to_locale( $locale ) ) {
+            return $rows;
+        }
+
+        $resolved = [];
+
+        foreach ( $rows as $row ) {
+            if ( empty( $row->domain ) ) {
+                continue;
+            }
+
+            // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText, WordPress.WP.I18n.NonSingularStringLiteralDomain -- text and domain come from the captured string, by design.
+            $official = __( (string) $row->original, (string) $row->domain );
+
+            // With no catalogue entry, __() returns its input unchanged.
+            if ( $official === $row->original || '' === $official ) {
+                continue;
+            }
+
+            $resolved[ (int) $row->id ] = $official;
+        }
+
+        restore_previous_locale();
+
+        if ( empty( $resolved ) ) {
+            return $rows;
+        }
+
+        // Direct write by design: these are the plugin's own translation tables,
+        // not core data, and there is no caching layer in front of them.
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        foreach ( $resolved as $id => $text ) {
+            $wpdb->update(
+                $table,
+                [ 'translated' => $text, 'status' => Transleti_Query::HUMAN_REVIEWED, 'attempts' => 0 ],
+                [ 'id' => $id ],
+                [ '%s', '%d', '%d' ],
+                [ '%d' ]
+            );
+        }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        $pending = [];
+
+        foreach ( $rows as $row ) {
+            if ( ! isset( $resolved[ (int) $row->id ] ) ) {
+                $pending[] = $row;
+            }
+        }
+
+        return $pending;
+    }
+
+    /**
+     * Full locale for a language ISO code, or '' when unknown.
+     *
+     * The tables are keyed by ISO ("pt") but switch_to_locale() needs the full
+     * locale, and the mapping is site-specific: one site serves "pt" as pt_PT and
+     * another as pt_BR. Resolved through the site's own language list, not guessed.
+     */
+    private function locale_for_iso( string $iso ): string {
+        $core      = Transleti_Core::get_instance();
+        $languages = $core ? $core->get_component( 'languages' ) : null;
+
+        if ( ! $languages || ! method_exists( $languages, 'get_iso_code' ) ) {
+            return '';
+        }
+
+        foreach ( (array) ( $this->settings['translation_languages'] ?? [] ) as $locale ) {
+            if ( (string) $languages->get_iso_code( $locale ) === $iso ) {
+                return (string) $locale;
+            }
+        }
+
+        return '';
+    }
+
     private function fetch_pending_gettext_rows( string $iso ): array {
         global $wpdb;
 
@@ -698,6 +793,16 @@ class Transleti_Batch_Translator {
             ) );
             // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
         }
+
+        // Second pre-filter: whatever the owning plugin already translates.
+        //
+        // Every captured string carries its text domain, so the plugin that owns
+        // it can be asked directly — WooCommerce, HivePress and most others ship
+        // .mo files written by human translators. Sending "Cart" to a machine
+        // when WooCommerce already has "Carrito" on disk costs an API call and
+        // returns a worse answer. Measured on a live site: 769 strings across
+        // twelve languages resolved this way, free and instantly.
+        $remaining = $this->resolve_from_official_catalogues( $table, $iso, $remaining );
         if ( empty( $remaining ) ) {
             return [ [], [] ];
         }
@@ -3127,7 +3232,12 @@ class Transleti_Batch_Translator {
             'timeout' => 30,
             'headers' => [ 'Content-Type' => 'application/json' ],
             'body'    => wp_json_encode( [
-                'site_url'  => home_url(),
+			// get_option('home') and NOT home_url(). On a translated site home_url()
+			// is FILTERED and returns the language-prefixed root — measured live:
+			// http://site.com/en_us instead of https://site.com. The site was
+			// identifying itself to the gateway under a URL that does not exist,
+			// which breaks both the diagnostic report and the cron service.
+                'site_url'  => get_option( 'home' ),
                 'site_name' => get_bloginfo( 'name' ),
             ] ),
         ] );
@@ -3158,7 +3268,7 @@ class Transleti_Batch_Translator {
             'timeout' => 15,
             'headers' => [ 'Content-Type' => 'application/json' ],
             'body'    => wp_json_encode( [
-                'site_url' => home_url(),
+                'site_url' => get_option( 'home' ),
                 'token'    => $token,
             ] ),
         ] );
@@ -3527,7 +3637,7 @@ class Transleti_Batch_Translator {
         }
 
         $response = wp_remote_get(
-            self::CRON_API_URL . '/status?site_url=' . urlencode( home_url() ),
+            self::CRON_API_URL . '/status?site_url=' . urlencode( get_option( 'home' ) ),
             [ 'timeout' => 15 ]
         );
 

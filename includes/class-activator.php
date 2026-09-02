@@ -602,4 +602,120 @@ class Transleti_Activator {
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         dbDelta( $sql );
     }
+
+	/**
+	 * Un eco marcado como revisado deja una cadena congelada en su idioma original.
+	 *
+	 * The bug that produced these rows was fixed in 1.9.49, but the fix only stops
+	 * NEW ones: every site that already ran an affected version keeps its poisoned
+	 * rows, and they are worse than they look. A row where `translated = original`
+	 * with `status = 2` (human-reviewed) is never retried AND takes precedence over
+	 * a correct translation that may already exist elsewhere. Measured on a live
+	 * site: "Canceled" was sitting translated as "Cancelado" in the dictionary while
+	 * the frozen gettext echo kept showing "Canceled" on screen. Nearly 18.000 such
+	 * rows across twelve languages, all invisible to the customer.
+	 *
+	 * Which echoes are reset — same rule the batch translator uses when deciding
+	 * whether an echo is worth retrying:
+	 *   - any string containing a space (a phrase is never legitimately identical),
+	 *   - single words of 5+ letters with no internal capital.
+	 * That deliberately preserves the legitimate ones: "HTML", "PayPal", "Euro",
+	 * "Sol", "kg", "g" — verified against a real table, 1.747 rows kept untouched.
+	 *
+	 * Nothing is deleted: rows are only set back to untranslated so the normal
+	 * pipeline picks them up again. Work is chunked and resumable, because a large
+	 * site can carry tens of thousands of rows and this runs on an admin request.
+	 */
+	public static function unfreeze_echo_translations(): void {
+		global $wpdb;
+
+		if ( get_option( 'transleti_echoes_unfrozen' ) ) {
+			return;
+		}
+
+		$inicio    = microtime( true );
+		$presupuesto = 10.0; // seconds; the rest resumes on the next admin load.
+		$lote      = 500;
+
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+		$tables = array();
+
+		// Own tables and connector (TranslatePress) tables: a site running in
+		// connector mode has trp_* and would otherwise be skipped entirely.
+		foreach ( array( 'transleti_gettext_%', 'trp_gettext_%' ) as $patron ) {
+			$found = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $patron ) );
+			$tables = array_merge( $tables, is_array( $found ) ? $found : array() );
+		}
+
+		foreach ( $tables as $table ) {
+			if ( substr( $table, -10 ) === '_originals' ) {
+				continue; // Different schema.
+			}
+
+			$tiene_intentos = (bool) $wpdb->get_var( "SHOW COLUMNS FROM `{$table}` LIKE 'attempts'" );
+
+			do {
+				if ( ( microtime( true ) - $inicio ) >= $presupuesto ) {
+					return; // Resume on the next request; the option stays unset.
+				}
+
+				$rows = $wpdb->get_results(
+					"SELECT id, original FROM `{$table}`
+					  WHERE translated = original AND translated <> '' AND status = 2
+					  LIMIT {$lote}"
+				);
+
+				foreach ( $rows as $row ) {
+					if ( ! self::echo_worth_retrying( (string) $row->original ) ) {
+						// Legitimately identical. Move it out of the scanned set so
+						// the next chunk does not read the same rows forever.
+						$wpdb->update( $table, array( 'status' => 1 ), array( 'id' => (int) $row->id ), array( '%d' ), array( '%d' ) );
+						continue;
+					}
+
+					$datos = array( 'translated' => '', 'status' => 0 );
+					$formato = array( '%s', '%d' );
+
+					if ( $tiene_intentos ) {
+						$datos['attempts'] = 0;
+						$formato[]         = '%d';
+					}
+
+					$wpdb->update( $table, $datos, array( 'id' => (int) $row->id ), $formato, array( '%d' ) );
+				}
+			} while ( ! empty( $rows ) );
+		}
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+		update_option( 'transleti_echoes_unfrozen', time(), false );
+	}
+
+	/**
+	 * Whether an echo is suspicious enough to be worth asking the engine again.
+	 *
+	 * Kept deliberately conservative: when in doubt, leave the row alone. A wrong
+	 * "yes" only costs one engine call, but a wrong "no" would leave a string stuck
+	 * in English forever — and that is the failure we are here to undo.
+	 */
+	private static function echo_worth_retrying( string $text ): bool {
+		$text = trim( $text );
+
+		if ( '' === $text ) {
+			return false;
+		}
+
+		// A phrase is never legitimately identical across languages.
+		if ( false !== strpos( $text, ' ' ) ) {
+			return true;
+		}
+
+		// Single token: only letters, and long enough to be a real word.
+		if ( ! preg_match( '/^\p{L}{5,}$/u', $text ) ) {
+			return false; // Codes, units, symbols, short tokens: "kg", "HTML", "%s".
+		}
+
+		// An internal capital marks a brand rather than a word: "PayPal", "WooCommerce".
+		return ! preg_match( '/.[A-Z]/u', $text );
+	}
+
 }

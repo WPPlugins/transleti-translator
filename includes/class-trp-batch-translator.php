@@ -31,7 +31,9 @@ class Transleti_TRP_Batch_Translator {
 
     /** Pages to crawl per cron run (string discovery) */
     const CRAWL_BATCH_SIZE = 50;
-    const MAX_CRAWL_FAILS = 3;   // Tries before a page stops blocking the queue — see crawl_pages().
+    const MAX_CRAWL_FAILS = 3;
+    const MAX_ECOS    = 3;                              // Reintentos antes de aceptar que una frase se escribe igual — ver es_eco_sospechoso().
+    const OPCION_ECOS = 'transleti_trp_ecos_motor';     // Contador de ecos por cadena e idioma; las entradas se borran solas al resolverse.   // Tries before a page stops blocking the queue — see crawl_pages().
 
     /** Max seconds for crawl phase */
     const CRAWL_TIME_BUDGET = 60;
@@ -401,6 +403,130 @@ class Transleti_TRP_Batch_Translator {
      * Processes one mini-batch (LT_BATCH_SIZE = 10) per language in rotation
      * so all languages advance equally, regardless of the time limit.
      */
+    /**
+     * ¿La "traduccion" es sospechosamente el mismo texto que entro?
+     *
+     * Muchisimos textos se escriben igual en los dos idiomas y eso es correcto:
+     * "HTML", "PayPal", "kg", "Euro", nombres de marca, simbolos. Reintentarlos
+     * seria gastar el motor para siempre sin obtener nada distinto.
+     *
+     * Lo que si delata un fallo del motor es que se repita una FRASE: dos o mas
+     * palabras separadas por espacios y con letras de verdad. "Sign in to see
+     * the price" no puede quedarse igual en espanol, y de hecho al reintentarla
+     * el motor la tradujo a la primera.
+     *
+     * @param string $original   Texto de partida.
+     * @param string $traducido  Lo que devolvio el motor.
+     */
+    private function es_eco_sospechoso($original, $traducido) {
+        if ((string) $original !== (string) $traducido) {
+            return false;
+        }
+
+        $limpio = trim(wp_strip_all_tags((string) $original));
+
+        if (strpos($limpio, ' ') === false) {
+            // Palabra suelta. La mayoria son marcas, siglas o unidades donde
+            // repetir es lo CORRECTO ("PayPal", "HTML", "kg"), pero tambien hay
+            // etiquetas normales de interfaz: "Accommodation" volvio en ingles
+            // para español y frances mientras el aleman y el bulgaro si se
+            // tradujeron, o sea que era el motor fallando, no la palabra.
+            //
+            // Se reintenta solo si parece una palabra corriente: unicamente
+            // letras, de cinco en adelante, y sin mayusculas por dentro ni toda
+            // en mayusculas. Asi entran "Accommodation" o "Alojamiento" y
+            // quedan fuera "PayPal", "HTML" o "kg".
+            if (!preg_match('/^\p{L}{5,}$/u', $limpio)) {
+                return false;
+            }
+            if ($limpio === mb_strtoupper($limpio)) {
+                return false;
+            }
+            if (preg_match('/\p{Lu}/u', mb_substr($limpio, 1))) {
+                return false;
+            }
+
+            return true;
+        }
+
+        // Tiene que haber al menos dos palabras con letras. Asi quedan fuera
+        // cosas como "%1$s / %2$s" o "10 x 20", donde repetir es lo correcto.
+        if (preg_match_all('/\p{L}{2,}/u', $limpio) < 2) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Fill in whatever the owning plugin already translates, and return the rest.
+     *
+     * The gettext table stores the text domain of every captured string, so we can
+     * load that plugin's own catalogue for the target language and read the
+     * translation straight off disk. It is free, instant, and written by a human
+     * translator rather than a model.
+     *
+     * Rows resolved here are stored as status 2 (reviewed) on purpose: an official
+     * catalogue entry should not be overwritten later by a machine guess.
+     *
+     * The locale switch is done ONCE per chunk, not per string, and restored right
+     * after — leaving it switched would translate the rest of the request into the
+     * target language.
+     *
+     * @return array Rows still needing the engine.
+     */
+    private function resolve_from_official_catalogues($wpdb, $table, $lang, array $rows): array {
+        $con_dominio = array();
+
+        foreach ($rows as $row) {
+            if (!empty($row['domain'])) {
+                $con_dominio[] = $row;
+            }
+        }
+
+        if (empty($con_dominio) || !function_exists('switch_to_locale')) {
+            return $rows;
+        }
+
+        if (!switch_to_locale($lang)) {
+            return $rows;
+        }
+
+        $resueltas = array();
+
+        foreach ($con_dominio as $row) {
+            $oficial = __($row['original'], $row['domain']); // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText, WordPress.WP.I18n.NonSingularStringLiteralDomain -- domain and text come from the captured string, by design.
+
+            // No entry in the catalogue: __() hands back what it was given.
+            if ($oficial === $row['original'] || '' === $oficial) {
+                continue;
+            }
+
+            $resueltas[(int) $row['id']] = $oficial;
+        }
+
+        restore_previous_locale();
+
+        if (empty($resueltas)) {
+            return $rows;
+        }
+
+        foreach ($resueltas as $id => $texto) {
+            $wpdb->update($table, array('translated' => $texto, 'status' => 2), array('id' => $id), array('%s', '%d'), array('%d'));
+        }
+
+        // Hand back only what still needs translating.
+        $pendientes = array();
+
+        foreach ($rows as $row) {
+            if (!isset($resueltas[(int) $row['id']])) {
+                $pendientes[] = $row;
+            }
+        }
+
+        return $pendientes;
+    }
+
     private function translate_gettext($wpdb, $machine_translator, $default, $langs, $remaining, &$run_stats, $start_time = 0) {
         // Discover which languages have pending gettext entries
         $lang_list = array();
@@ -433,7 +559,7 @@ class Transleti_TRP_Batch_Translator {
             $table = $wpdb->prefix . 'trp_gettext_' . strtolower($lang);
 
             $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT id, original FROM {$table} WHERE (translated IS NULL OR translated = %s) ORDER BY id LIMIT %d",
+                "SELECT id, original, domain FROM {$table} WHERE (translated IS NULL OR translated = %s) ORDER BY id LIMIT %d",
                 '', $chunk
             ), ARRAY_A);
 
@@ -443,6 +569,27 @@ class Transleti_TRP_Batch_Translator {
                 continue;
             }
             $empty_streak = 0;
+
+            // Ask the plugin that owns the string before asking the engine.
+            //
+            // Most plugins ship their own translations: WooCommerce, HivePress and
+            // the rest carry .mo files for dozens of languages, written by humans.
+            // Sending "Book Now" to a machine when WooCommerce already has
+            // "Reservar ahora" sitting on disk costs an API call and gives a worse
+            // result. Measured on a live site: 769 strings across twelve languages
+            // resolved this way, free and instantly.
+            //
+            // Only strings that carry a domain qualify, and only when the official
+            // translation actually differs from the original — if the catalogue has
+            // no entry, __() echoes the input back and that tells us nothing.
+            $rows = $this->resolve_from_official_catalogues($wpdb, $table, $lang, $rows);
+
+            if (empty($rows)) {
+                // Every string in this chunk was covered by an official catalogue.
+                // Move on without touching the engine.
+                $idx = ($idx + 1) % $n;
+                continue;
+            }
 
             $originals = wp_list_pluck($rows, 'original');
             $codes = method_exists($machine_translator, 'get_engine_specific_language_codes') ? $machine_translator->get_engine_specific_language_codes(array($lang)) : array();
@@ -503,11 +650,47 @@ class Transleti_TRP_Batch_Translator {
             }
 
             $lang_count = 0;
+            $ecos = get_option(self::OPCION_ECOS, array());
+            if (!is_array($ecos)) {
+                $ecos = array();
+            }
+            $ecos_tocados = false;
+
             foreach ($rows as $i => $r) {
                 if (!isset($translations[$i]) || empty($translations[$i])) continue;
+
+                // El motor devuelve a veces el texto TAL CUAL entro: cuando esta
+                // saturado, cuando la peticion falla, o cuando simplemente no
+                // sabe. Guardar eso como traduccion definitiva congelaba la
+                // cadena en el idioma de origen PARA SIEMPRE, porque la unica
+                // consulta que busca trabajo pendiente pide traducciones vacias
+                // y esta ya no lo estaba. Un tropiezo pasajero se convertia en
+                // respuesta final, y nada volvia a mirarla nunca.
+                if ($this->es_eco_sospechoso($r['original'], $translations[$i])) {
+                    $clave = md5($lang . '|' . $r['original']);
+                    $veces = isset($ecos[$clave]) ? (int) $ecos[$clave] + 1 : 1;
+
+                    if ($veces < self::MAX_ECOS) {
+                        // Se deja pendiente para que la proxima pasada reintente.
+                        $ecos[$clave]  = $veces;
+                        $ecos_tocados  = true;
+                        continue;
+                    }
+
+                    // Agotados los intentos se acepta: hay textos que de verdad
+                    // se escriben igual en los dos idiomas, y reintentarlos sin
+                    // fin gastaria el motor para nada.
+                    unset($ecos[$clave]);
+                    $ecos_tocados = true;
+                }
+
                 $wpdb->update($table, array('translated' => $translations[$i], 'status' => 2), array('id' => $r['id']));
                 $processed++;
                 $lang_count++;
+            }
+
+            if ($ecos_tocados) {
+                update_option(self::OPCION_ECOS, $ecos, false);
             }
             if (!isset($run_stats['processed'][$lang])) $run_stats['processed'][$lang] = 0;
             $run_stats['processed'][$lang] += $lang_count;

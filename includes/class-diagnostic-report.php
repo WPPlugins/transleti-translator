@@ -21,7 +21,12 @@ class Transleti_Diagnostic_Report {
         $report = [
             'report_version' => 1,
             'generated_at'   => gmdate( 'Y-m-d\TH:i:s\Z' ),
-            'site_url'       => home_url(),
+			// get_option('home') and NOT home_url(). On a translated site home_url()
+			// is FILTERED and returns the language-prefixed root — measured live:
+			// http://site.com/en_us instead of https://site.com. The site was
+			// identifying itself to the gateway under a URL that does not exist,
+			// which breaks both the diagnostic report and the cron service.
+            'site_url'       => get_option( 'home' ),
             'user_note'      => sanitize_textarea_field( $user_note ),
             'environment'    => self::collect_environment(),
             'transleti'      => self::collect_transleti_config(),

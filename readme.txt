@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.48
+Stable tag: 1.9.49
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,22 +167,22 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.49 =
+* Fix: **text could stay in your original language for good, on sites running TranslatePress.** When the translation service was busy or a request failed, it sometimes returned the text exactly as it was sent. That was stored as the finished translation, so the phrase stayed in the original language and nothing ever tried it again — a momentary hiccup became permanent. Wording that repeats unchanged is now retried a few times before being accepted, while single words that genuinely stay the same in every language, such as product names or units, are still accepted straight away.
+
 = 1.9.48 =
 * New: **remove interface text that only administrators ever see.** Some plugins add their own toolbar entries and settings labels, which only appear when an editor is logged in. Earlier versions collected that text along with the rest of your site, so it counted towards the strings still to translate and made the remaining work look far larger than it was. Under *Settings → Transleti Translator* you can now check how many stored strings have never appeared on a public page, see examples of them, and remove them in one go. Translations you edited by hand are never touched, and nothing is removed until you ask for it.
 * Fix: **translation could stop for good on sites running TranslatePress.** The addresses used to visit your pages and collect their text were built from a value that TranslatePress rewrites, so they came out malformed — every visit failed, and because only successful visits were recorded, the same pages were retried forever while the rest of the site waited behind them. Progress simply froze, with no error anywhere and the plugin still reporting itself as running. Addresses are now built from the page's own address, and any language already in it is handled correctly.
 * Fix: **one unreachable page no longer blocks all the others.** A page that cannot be fetched — a redirect loop, a deleted page, an error from another plugin — is now set aside after a few attempts and retried on the next scheduled pass, instead of holding up the queue indefinitely.
 * Fix: **languages now take turns even when a pass finds nothing to do.** The rotation only advanced after a successful pass, so a language whose pages were all failing kept its place at the front and the languages behind it never got their turn.
 
-= 1.9.47 =
-* Fix: **translation could sit at 0% forever on a modest hosting plan.** Before starting work, the plugin checked how much memory was left using a fixed allowance rather than a share of what the plan actually provides. On the 128 MB and 256 MB limits that most shared hosting sells, that check could never pass, so the translator stopped before translating a single word — with no error and a progress bar frozen at zero. It now measures against the real limit.
-* Fix: **nothing was translated on servers with a short time limit.** Each run assumed it had 50 seconds. Where the host allows 30, the run was cut off before it could record what it had done, so the next one began again from nothing and the site never moved past the first few strings. A run now sizes itself to the time the server really grants, and always saves its progress before stopping.
-* Fix: **routine upkeep could crowd out the translating.** Checks that repair and top up stored translations ran ahead of the actual work on every single run, and on a site with several languages they could use up the entire run. They now happen every few minutes instead, leaving the time to the part you can see.
-* Fix: **admin-only text is no longer collected for translation.** Toolbar entries added by SEO, caching and security plugins are only ever visible to logged-in editors, but were being stored as if they were part of the public site and counted towards the number of strings still to translate — which made the remaining work look far larger than it was.
-
 
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.49 =
+Recommended for TranslatePress users: a busy moment on the translation service could leave wording stuck in your original language permanently, because the unchanged text was stored as the finished translation. It is now retried instead.
 
 = 1.9.48 =
 Important for TranslatePress users: translation could freeze permanently, because the pages used to collect text were requested with malformed addresses and one unreachable page blocked every other. Also removes admin-only interface text collected by mistake.

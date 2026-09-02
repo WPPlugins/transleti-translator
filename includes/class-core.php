@@ -380,6 +380,7 @@ class Transleti_Core {
         // reports a connection error against a server that is up.
         $this->register_test_connection_ajax();
 
+
         // Premium rides on the ACTIVE connector's cron tick — the same tick that
         // drives its batch translator, exactly as it rides on 'transleti_batch_translate'
         // in Standalone. Only the active mode's constant is read, so the other
@@ -1119,7 +1120,12 @@ class Transleti_Core {
                 'sslverify' => false,
                 'body'      => wp_json_encode( [
                     'api_key' => $api_key,
-                    'domain'  => home_url(),
+			// get_option('home') and NOT home_url(). On a translated site home_url()
+			// is FILTERED and returns the language-prefixed root — measured live:
+			// http://site.com/en_us instead of https://site.com. The site was
+			// identifying itself to the gateway under a URL that does not exist,
+			// which breaks both the diagnostic report and the cron service.
+                    'domain'  => get_option( 'home' ),
                     'report'  => $report,
                 ] ),
             ] );
@@ -1145,6 +1151,16 @@ class Transleti_Core {
         } );
 
         $this->register_test_connection_ajax();
+
+        // Un paso de la limpieza de ecos congelados por cada carga del
+        // escritorio, hasta que termine. NO va en maybe_run_db_migrations()
+        // porque ese metodo actualiza la version al acabar y no vuelve a
+        // ejecutarse: una migracion cortada por tiempo se quedaria a medias
+        // para siempre. Aqui se reintenta hasta completarse y luego la propia
+        // opcion la desactiva sola.
+        if ( $is_admin && ! get_option( 'transleti_echoes_unfrozen' ) ) {
+            add_action( 'admin_init', array( 'Transleti_Activator', 'unfreeze_echo_translations' ) );
+        }
 
         // ---- Admin-only hooks (page rendering, not AJAX) ----
         if ( $is_admin && ! $is_ajax ) {

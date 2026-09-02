@@ -206,6 +206,11 @@ class Transleti_Translation_Render {
         }
 
         // Parse HTML with DOMDocument
+        // Las plantillas <script type="text/template"> se traducen aparte y
+        // ANTES: su contenido es HTML, pero el analizador lo ve como un unico
+        // bloque de texto opaco y el recorrido normal lo excluye a proposito.
+        $output = $this->translate_script_templates( $output );
+
         $dom = $this->parse_html( $output );
         if ( $dom === null ) {
             return $output;
@@ -442,6 +447,121 @@ class Transleti_Translation_Render {
     /**
      * Parse HTML string into DOMDocument.
      */
+    /**
+     * Tipos de <script> cuyo contenido es HTML guardado, no codigo.
+     *
+     * El navegador NO ejecuta un script con uno de estos tipos: lo trata como
+     * un trozo de texto que algun JavaScript recogera mas tarde para pintarlo
+     * en la pagina. Por eso su contenido si se puede traducir, mientras que el
+     * de un script de verdad no se toca jamas.
+     */
+    private const TIPOS_PLANTILLA = [
+        'text/template',
+        'text/x-template',
+        'text/html',
+        'text/ng-template',
+        'text/x-handlebars-template',
+    ];
+
+    /**
+     * Traduce el HTML que vive dentro de las plantillas <script>.
+     *
+     * Muchos plugins guardan ahi trozos enteros de interfaz y los inyectan
+     * despues con JavaScript: el aviso de cookies es el caso tipico, y se
+     * quedaba en el idioma original porque el analizador de la pagina trata
+     * todo lo que hay dentro de un <script> como un unico bloque de texto
+     * opaco y nuestro recorrido lo excluye a proposito.
+     *
+     * Se hace sobre el HTML en bruto, ANTES de analizar la pagina, porque
+     * despues ya no hay forma de distinguir el marcado del contenido.
+     */
+    private function translate_script_templates( string $html ): string {
+        if ( stripos( $html, '<script' ) === false ) {
+            return $html;
+        }
+
+        $tipos = implode( '|', array_map( 'preg_quote', self::TIPOS_PLANTILLA ) );
+
+        $resultado = preg_replace_callback(
+            '#(<script\b[^>]*\btype\s*=\s*["\'](?:' . $tipos . ')["\'][^>]*>)(.*?)(</script>)#is',
+            function ( $m ) {
+                // Sin etiquetas dentro no hay nada que traducir por esta via;
+                // podria ser JSON u otra cosa que no conviene tocar.
+                if ( trim( $m[2] ) === '' || strpos( $m[2], '<' ) === false ) {
+                    return $m[0];
+                }
+
+                $traducido = $this->translate_html_fragment( $m[2] );
+
+                return $m[1] . ( $traducido !== null ? $traducido : $m[2] ) . $m[3];
+            },
+            $html
+        );
+
+        // Si la expresion regular se atraganta (plantillas enormes), se
+        // devuelve la pagina intacta en lugar de servirla rota.
+        return is_string( $resultado ) ? $resultado : $html;
+    }
+
+    /**
+     * Traduce un trozo suelto de HTML y lo devuelve como estaba, sin envoltorio.
+     *
+     * @return string|null Null si no hay nada que traducir o algo falla.
+     */
+    private function translate_html_fragment( string $fragmento ): ?string {
+        global $transleti_current_language;
+
+        $dom = $this->parse_html( '<!DOCTYPE html><html><body>' . $fragmento . '</body></html>' );
+        if ( ! $dom ) {
+            return null;
+        }
+
+        $xpath        = new DOMXPath( $dom );
+        $translatable = [];
+        $nodes_map    = [];
+
+        $this->extract_text_nodes( $xpath, $translatable, $nodes_map );
+        $this->extract_attribute_nodes( $xpath, $translatable, $nodes_map );
+
+        if ( empty( $translatable ) ) {
+            return null;
+        }
+
+        $traducciones = $this->process_strings( $translatable, $transleti_current_language );
+
+        foreach ( $nodes_map as $i => $info ) {
+            if ( ! isset( $traducciones[ $i ] ) || $traducciones[ $i ] === '' ) {
+                continue;
+            }
+
+            if ( 'text' === $info['type'] ) {
+                // Se sustituye solo el texto recortado, para no perder los
+                // espacios y saltos de linea que lo rodean.
+                $info['node']->nodeValue = str_replace(
+                    trim( $info['node']->nodeValue ),
+                    $traducciones[ $i ],
+                    $info['node']->nodeValue
+                );
+            } elseif ( 'attribute' === $info['type'] ) {
+                $info['node']->setAttribute( $info['attr'], $traducciones[ $i ] );
+            }
+        }
+
+        // Devolver SOLO lo de dentro del cuerpo: el envoltorio era solo para
+        // poder analizarlo.
+        $cuerpo = $dom->getElementsByTagName( 'body' )->item( 0 );
+        if ( ! $cuerpo ) {
+            return null;
+        }
+
+        $salida = '';
+        foreach ( $cuerpo->childNodes as $hijo ) {
+            $salida .= $dom->saveHTML( $hijo );
+        }
+
+        return $salida !== '' ? $salida : null;
+    }
+
     private function parse_html( string $html ): ?DOMDocument {
         if ( strlen( $html ) < 10 ) {
             return null;

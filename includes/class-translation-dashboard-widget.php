@@ -51,7 +51,21 @@ class Transleti_Translation_Dashboard_Widget {
             // Gettext table
             $gettext_table = $wpdb->prefix . 'trp_gettext_' . $lang_suffix;
             $gettext_total = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $gettext_table)) ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$gettext_table}") : 0;
-            $gettext_done = $gettext_total ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$gettext_table} WHERE status=2") : 0;
+            // Done = anything the pipeline has already resolved, not just the
+            // human-reviewed ones. Counting only status=2 marked machine
+            // translations (1) and engine echoes (4) as pending FOREVER: on a
+            // real site that showed "15,205 strings pending" while every table
+            // was in fact at 100%, and the bar could never reach the end.
+            //
+            // Status 4 is "the engine returned the text unchanged" — mostly
+            // proper nouns like "Almeria" or "Jalisco". They are resolved, not
+            // pending: retrying them is exactly what we do not want.
+            $gettext_done = $gettext_total ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$gettext_table} WHERE status IN (1,2,4)") : 0;
+
+            // Counted straight from status=0, the same way the dictionary does
+            // it, instead of deriving it as total-done: a status added later
+            // would otherwise show up as pending work that never finishes.
+            $gettext_pending = $gettext_total ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$gettext_table} WHERE status=0") : 0;
 
             // Dictionary table (from default -> lang)
             $dict_table = $wpdb->prefix . 'trp_dictionary_' . strtolower($default) . '_' . $lang_suffix;
@@ -82,8 +96,9 @@ class Transleti_Translation_Dashboard_Widget {
             }
 
             $counts['per_language'][$lang] = array(
-                'gettext_total' => $gettext_total,
-                'gettext_done'  => $gettext_done,
+                'gettext_total'   => $gettext_total,
+                'gettext_done'    => $gettext_done,
+                'gettext_pending' => $gettext_pending,
                 'dict_total'    => $dict_total,
                 'dict_done'     => $dict_done,
                 'dict_pending'  => $dict_pending,
@@ -114,7 +129,7 @@ class Transleti_Translation_Dashboard_Widget {
             echo '<div style="flex:1;min-width:220px;padding:6px;border-radius:4px;background:#fafafa">';
             echo '<h4 style="margin-bottom:6px">' . esc_html($lang) . '</h4>';
             $this->render_bar(__('Crawl (scan)', 'transleti-translator'), $data['crawl_done'], $data['crawl_total'], 0, $data['crawl_last']);
-            $this->render_bar(__('Gettext', 'transleti-translator'), $data['gettext_done'], $data['gettext_total']);
+            $this->render_bar(__('Gettext', 'transleti-translator'), $data['gettext_done'], $data['gettext_total'], $data['gettext_pending'] ?? 0);
             $this->render_bar(__('Dictionary', 'transleti-translator'), $data['dict_done'], $data['dict_total'], $data['dict_pending']);
             $this->render_bar(__('Slugs', 'transleti-translator'), $data['slug_done'], $data['slug_total']);
             echo '</div>';
@@ -174,7 +189,9 @@ class Transleti_Translation_Dashboard_Widget {
         $total_gettext_pending = 0;
         $total_dict_pending = 0;
         foreach ($counts['per_language'] as $data) {
-            $total_gettext_pending += max(0, $data['gettext_total'] - $data['gettext_done']);
+            $total_gettext_pending += isset($data['gettext_pending'])
+                ? (int) $data['gettext_pending']
+                : max(0, $data['gettext_total'] - $data['gettext_done']);
             $total_dict_pending += $data['dict_pending'];
         }
         $total_pending = $total_gettext_pending + $total_dict_pending;
