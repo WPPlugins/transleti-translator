@@ -691,6 +691,88 @@ class Transleti_Activator {
 	}
 
 	/**
+	 * Make already-paid premium translations visible again.
+	 *
+	 * WHAT WENT WRONG. Premium gettext rows were saved with status
+	 * PREMIUM_TRANSLATED (4). In connector mode the gettext table is not ours —
+	 * TranslatePress reads it with its own query, and that query only accepts
+	 * MACHINE_TRANSLATED (1) or HUMAN_REVIEWED (2). A 4 was therefore INVISIBLE:
+	 * TranslatePress left the English in place and marked the node
+	 * `data-no-translation`, a mark that then makes our own render skip it too.
+	 * The string froze in English for good, with the correct translation sitting
+	 * right beside it, already paid for. On one real site: 29.101 rows across 12
+	 * languages.
+	 *
+	 * The code no longer writes 4 (see Transleti_Query::save_premium_gettext),
+	 * but that only helps from now on. This converts the rows already stored.
+	 *
+	 * NOTHING IS DELETED AND NOTHING IS RE-TRANSLATED. The only change is the
+	 * status number, from 4 to 2 — the translated text is untouched. Status 2 is
+	 * protected against LibreTranslate exactly as 4 was, so no protection is
+	 * lost; what is lost is only knowing at a glance that the row came from
+	 * premium, which is a poor trade against a string nobody can read.
+	 *
+	 * WHY IT RUNS IN SLICES. A site can have dozens of language tables. Doing
+	 * this in one sweep on upgrade is how you take a server down: we did exactly
+	 * that with another migration and drove the load average to 102, which killed
+	 * the translation workers. So it runs on `admin_init` with a time budget,
+	 * does what fits and returns; the flag stays unset and the next admin page
+	 * load carries on where it left off.
+	 */
+	public static function restore_invisible_premium(): void {
+		global $wpdb;
+
+		if ( get_option( 'transleti_premium_status_fixed' ) ) {
+			return;
+		}
+
+		$inicio      = microtime( true );
+		$presupuesto = 5.0; // seconds per pass; the rest resumes on the next load.
+		$lote        = 1000;
+
+		// One-time data migration on plugin upgrade — intentional direct writes.
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+		$tables = array();
+
+		// Our own tables AND TranslatePress's: a site in connector mode keeps its
+		// rows in `trp_gettext_*`, and that is precisely where the invisible ones
+		// are — skipping them would fix nobody.
+		foreach ( array( 'transleti_gettext_%', 'trp_gettext_%' ) as $patron ) {
+			$found  = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $patron ) );
+			$tables = array_merge( $tables, is_array( $found ) ? $found : array() );
+		}
+
+		foreach ( $tables as $table ) {
+			// The pattern `trp_gettext_%` also catches TranslatePress's registry
+			// tables — `trp_gettext_original_strings`, `trp_gettext_original_meta` —
+			// which have no `status` column at all. Matching on the name was not
+			// enough: `_originals` does not match `_original_meta`. Ask the schema
+			// instead, which cannot be fooled by a naming convention we do not own.
+			if ( ! $wpdb->get_var( "SHOW COLUMNS FROM `{$table}` LIKE 'status'" ) ) {
+				continue;
+			}
+
+			do {
+				if ( ( microtime( true ) - $inicio ) >= $presupuesto ) {
+					return; // Resume next time; the flag stays unset on purpose.
+				}
+
+				// `translated <> ''` on purpose: a status 4 with no text is not a
+				// lost translation, it is an empty row, and promoting it to 2
+				// would tell the engine never to try it again.
+				$hechas = $wpdb->query(
+					"UPDATE `{$table}` SET status = 2
+					  WHERE status = 4 AND translated <> '' AND translated IS NOT NULL
+					  LIMIT {$lote}"
+				);
+			} while ( $hechas > 0 );
+		}
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+		update_option( 'transleti_premium_status_fixed', time(), false );
+	}
+
+	/**
 	 * Whether an echo is suspicious enough to be worth asking the engine again.
 	 *
 	 * Kept deliberately conservative: when in doubt, leave the row alone. A wrong

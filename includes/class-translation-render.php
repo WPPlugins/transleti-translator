@@ -222,6 +222,12 @@ class Transleti_Translation_Render {
         $translatable = [];
         $nodes_map    = [];
 
+        // 0. Lo marcado como intraducible se APUNTA antes de nada. Excluirlo de
+        // esta pagina no basta: la meta description se arma aparte y sin
+        // etiquetas, asi que el texto protegido viaja dentro de una frase que si
+        // hay que traducir. Ver Transleti_Batch_Translator::remember_protected_texts().
+        $this->register_protected_texts( $xpath );
+
         // 1. Text nodes (excluding script, style, textarea, code, pre)
         $this->extract_text_nodes( $xpath, $translatable, $nodes_map );
 
@@ -520,6 +526,7 @@ class Transleti_Translation_Render {
         $translatable = [];
         $nodes_map    = [];
 
+        $this->register_protected_texts( $xpath );
         $this->extract_text_nodes( $xpath, $translatable, $nodes_map );
         $this->extract_attribute_nodes( $xpath, $translatable, $nodes_map );
 
@@ -658,11 +665,85 @@ class Transleti_Translation_Render {
         $translatable = [];
         $nodes_map    = [];
 
+        // Lo marcado como intraducible se APUNTA antes de nada. Excluirlo de esta
+        // pagina no basta: la meta description se arma aparte y sin etiquetas, asi
+        // que el texto protegido viaja dentro de una frase que si hay que
+        // traducir. Recordandolo, la lista de «no traducir» lo respeta alli
+        // tambien. Ver Transleti_Batch_Translator::remember_protected_texts().
+        $this->register_protected_texts( $xpath );
+
         $this->extract_text_nodes( $xpath, $translatable, $nodes_map );
         $this->extract_attribute_nodes( $xpath, $translatable, $nodes_map );
         $this->extract_page_title( $xpath, $translatable, $nodes_map );
 
         return array_values( array_unique( $translatable ) );
+    }
+
+    /**
+     * Apunta los textos que la pagina marco como intraducibles.
+     *
+     * Se recoge el texto del elemento marcado y tambien su `alt` y su `title`:
+     * los tres acaban en sitios donde la marca ya no viaja —la meta description,
+     * el `og:description`, un `title` compuesto— y ahi la unica forma de
+     * respetarla es reconocer el texto.
+     */
+    private function register_protected_texts( DOMXPath $xpath ): void {
+        $marcados = $xpath->query( Transleti_Batch_Translator::marked_elements_xpath() );
+
+        if ( ! $marcados || $marcados->length === 0 ) {
+            return;
+        }
+
+        $textos = [];
+
+        foreach ( $marcados as $nodo ) {
+            // Solo el texto de elementos HOJA. Un envoltorio marcado no contiene
+            // un identificador, contiene un bloque entero: el conmutador de
+            // idioma del propio plugin va marcado, y sin esta regla su contenido
+            // —«🇪🇸 Español ▾ 🇺🇸 English…»— acababa en la lista de «no traducir»
+            // como si fuera un codigo. Lo que se busca aqui es la hoja: el span
+            // que envuelve el numero de licencia y nada mas.
+            if ( ! $this->tiene_hijos_elemento( $nodo ) ) {
+                $textos[] = $nodo->textContent;
+            }
+
+            if ( $nodo instanceof DOMElement ) {
+                foreach ( [ 'alt', 'title' ] as $attr ) {
+                    if ( $nodo->hasAttribute( $attr ) ) {
+                        $textos[] = $nodo->getAttribute( $attr );
+                    }
+                }
+
+                // Un `<span translate="no"><img alt="…"></span>`: la marca esta en
+                // el padre y el texto util, en el atributo del hijo.
+                foreach ( $nodo->getElementsByTagName( '*' ) as $hijo ) {
+                    foreach ( [ 'alt', 'title' ] as $attr ) {
+                        if ( $hijo->hasAttribute( $attr ) ) {
+                            $textos[] = $hijo->getAttribute( $attr );
+                        }
+                    }
+                }
+            }
+        }
+
+        Transleti_Batch_Translator::remember_protected_texts( $textos );
+    }
+
+    /**
+     * ¿Cuelga algun elemento de este nodo?
+     */
+    private function tiene_hijos_elemento( $nodo ): bool {
+        if ( ! $nodo instanceof DOMElement ) {
+            return false;
+        }
+
+        foreach ( $nodo->childNodes as $hijo ) {
+            if ( $hijo instanceof DOMElement ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -682,7 +763,9 @@ class Transleti_Translation_Render {
             // "Plugins", "Edit Post", "Howdy"...) are WP chrome, not site content,
             // and would pollute the dictionary + inflate per-language totals.
             '[not(ancestor::*[@id="wpadminbar"])]' .
-            '[not(ancestor::*[@data-no-translation])]'
+            // `translate="no"`, `class="notranslate"` y `data-no-translation`.
+            // Ver Transleti_Batch_Translator::no_translate_xpath().
+            Transleti_Batch_Translator::no_translate_xpath()
         );
 
         if ( $text_nodes === false ) {
@@ -720,16 +803,16 @@ class Transleti_Translation_Render {
         ];
 
         foreach ( $attr_queries as $aq ) {
-            $nodes = $xpath->query( $aq['query'] );
+            // Los mismos marcadores que en los nodos de texto. Aqui se pregunta
+            // por `ancestor-or-self`: el `alt` o el `title` viven EN el elemento
+            // marcado, no en un hijo suyo, asi que mirar solo a los ancestros lo
+            // dejaria pasar.
+            $nodes = $xpath->query( $aq['query'] . Transleti_Batch_Translator::no_translate_xpath( true ) );
             if ( $nodes === false ) {
                 continue;
             }
 
             foreach ( $nodes as $node ) {
-                // Skip nodes with data-no-translation
-                if ( $node->hasAttribute( 'data-no-translation' ) ) {
-                    continue;
-                }
 
                 $value = trim( $node->getAttribute( $aq['attr'] ) );
 
@@ -951,6 +1034,14 @@ class Transleti_Translation_Render {
 
         // Skip pure numbers
         if ( is_numeric( $text ) ) {
+            return false;
+        }
+
+        // A bare date has nothing to translate, changes every day — so it mints a
+        // new dictionary row daily instead of reusing one — and the engines mangle
+        // it (a Japanese date came back as a different day, a Chinese one with
+        // "New York" spliced in). See Transleti_Batch_Translator::is_only_a_date().
+        if ( Transleti_Batch_Translator::is_only_a_date( $text ) ) {
             return false;
         }
 

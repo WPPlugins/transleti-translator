@@ -425,8 +425,27 @@ class Transleti_Query {
     }
 
     /**
-     * Write a premium translation into the gettext table, matched
-     * by original + domain, forcing status = PREMIUM_TRANSLATED.
+     * Write a premium translation into the gettext table.
+     *
+     * SAVED AS HUMAN_REVIEWED, NOT PREMIUM_TRANSLATED, AND ESO NO ES UN DETALLE.
+     *
+     * En modo conector con TranslatePress esta tabla no es nuestra: la lee TP con
+     * su propia consulta, y esa consulta solo acepta MACHINE_TRANSLATED (1) o
+     * HUMAN_REVIEWED (2):
+     *
+     *     AND ( tt.status = HUMAN_REVIEWED OR tt.status = MACHINE_TRANSLATED )
+     *
+     * Escribiendo 4 la fila era INVISIBLE para TP: dejaba el ingles y marcaba el
+     * nodo con `data-no-translation`, marca que ademas hace que nuestro propio
+     * render lo salte despues. La cadena se congelaba en ingles **para siempre**,
+     * con la traduccion correcta guardada justo al lado y ya pagada. En un sitio
+     * real eran 29.101 filas en 12 idiomas.
+     *
+     * El 2 esta IGUAL de protegido contra LibreTranslate que el 4 —los dos se
+     * comprueban juntos al guardar (ver update_translation y el guardado del
+     * gettext)—, asi que no se pierde ninguna proteccion. Lo unico que se pierde
+     * es poder distinguir de un vistazo que la fila vino del premium, y eso no
+     * vale una cadena sin traducir.
      */
     public function save_premium_gettext( string $original, string $translated, string $domain, string $lang_code ): bool {
         $table = $this->get_gettext_table_name( $lang_code );
@@ -439,7 +458,7 @@ class Transleti_Query {
             $keep = (int) array_shift( $ids );
             $ok   = false !== $this->db->update(
                 $table,
-                [ 'translated' => $translated, 'status' => self::PREMIUM_TRANSLATED ],
+                [ 'translated' => $translated, 'status' => self::HUMAN_REVIEWED ],
                 [ 'id' => $keep ],
                 [ '%s', '%d' ],
                 [ '%d' ]
@@ -452,7 +471,7 @@ class Transleti_Query {
         }
         return false !== $this->db->insert(
             $table,
-            [ 'original' => $original, 'translated' => $translated, 'domain' => $domain, 'status' => self::PREMIUM_TRANSLATED ],
+            [ 'original' => $original, 'translated' => $translated, 'domain' => $domain, 'status' => self::HUMAN_REVIEWED ],
             [ '%s', '%s', '%s', '%d' ]
         );
     }

@@ -186,6 +186,13 @@ class Transleti_Batch_Translator {
         // Cron execution
         add_action( self::CRON_HOOK, [ $this, 'run_batch' ] );
 
+        // Warm the month-name list here, on `init`, and never from inside the
+        // render. Building it means switching locale once per installed language,
+        // and doing that in the middle of the output buffer would fight with the
+        // locale the render has forced. On `init` nothing has been rendered yet.
+        // It costs one request a week; the rest read the cached list.
+        add_action( 'init', [ __CLASS__, 'warm_date_words' ], 5 );
+
         // Invalidate stale translation hashes whenever a post is saved so the
         // cron picks up edited content automatically (no need to visit the page).
         add_action( 'save_post', [ $this, 'invalidate_stale_hashes_on_save' ], 30, 2 );
@@ -2465,7 +2472,8 @@ class Transleti_Batch_Translator {
         $text_nodes = $xpath->query(
             '//text()[normalize-space(.) != ""]' .
             '[not(ancestor::script)][not(ancestor::style)]' .
-            '[not(ancestor::textarea)][not(ancestor::code)][not(ancestor::pre)]'
+            '[not(ancestor::textarea)][not(ancestor::code)][not(ancestor::pre)]' .
+            self::no_translate_xpath()
         );
         if ( $text_nodes ) {
             foreach ( $text_nodes as $node ) {
@@ -2518,6 +2526,318 @@ class Transleti_Batch_Translator {
             return false;
         }
         return true;
+    }
+
+    /**
+     * XPath predicate that honours the caller's "do not translate" markers.
+     *
+     * WHY THIS EXISTS. `translate="no"` is the standard HTML way of saying "this
+     * text is an identifier, leave it alone" — Google Translate and every browser
+     * respect it, and it is what any developer reaches for. We advertised it and
+     * did not implement it: the node lists excluded `script`, `style`, `textarea`,
+     * `code` and `pre`, and nothing else. So a licence number, a product code or a
+     * reference wrapped in `translate="no"` was translated all the same.
+     *
+     * What that costs is not cosmetic. A tourist licence number came back from the
+     * engine with six digits eaten, and dates turned into other dates — a wrong
+     * administrative identifier published on a listing is worse than none at all.
+     *
+     * Three markers are honoured, because all three are in the wild:
+     *   - `translate="no"`, the HTML standard. Matched case-insensitively: the
+     *     attribute is a keyword, and `TRANSLATE="NO"` means the same thing.
+     *   - `class="notranslate"`, Google's older convention, still everywhere.
+     *   - `data-no-translation`, our own, kept for backwards compatibility.
+     *
+     * `ancestor-or-self` on element queries and `ancestor` on text nodes: a text
+     * node cannot carry the attribute itself, but the element it hangs from can.
+     *
+     * @return string XPath predicates, ready to concatenate onto a node query.
+     */
+    /** Donde se guardan los nombres de meses y dias de todos los idiomas. */
+    const DATE_WORDS_CACHE = 'transleti_date_words';
+
+    /** Textos que la propia web marco como intraducibles. */
+    const PROTECTED_TEXTS = 'transleti_protected_texts';
+
+    /** Cuantos se recuerdan. Pasado ese punto, proteger deja de compensar. */
+    const PROTECTED_MAX = 300;
+
+    /**
+     * Apunta un texto marcado con `translate="no"` para no traducirlo NUNCA.
+     *
+     * EL AGUJERO QUE TAPA. Excluir el nodo marcado basta para la pagina, pero no
+     * para la META DESCRIPTION: esa se construye aparte, con las etiquetas
+     * quitadas, asi que el numero de licencia acaba dentro de una frase larga:
+     *
+     *   Book your stay now and save money today.Licence: ESFCTU-000029029…
+     *
+     * Esa frase SI hay que traducirla, y al hacerlo el motor se lleva por delante
+     * el numero. No se ve en la pagina —ahi el nodo esta protegido— pero es lo que
+     * lee Google, que es justo donde un identificador legal tiene que estar bien.
+     *
+     * COMO SE RESUELVE. Lo que se marca en la pagina se recuerda y se suma a la
+     * lista de «no traducir», que ya existia para marcas y que protege palabras
+     * DENTRO de una frase: se sustituyen por un marcador, se traduce el resto y se
+     * restituyen tal cual. Asi la frase se traduce y el numero sobrevive.
+     *
+     * Y el criterio es el que cabe esperar: si has dicho que un texto no se
+     * traduce, no se traduce en ningun sitio, no solo donde lo marcaste.
+     *
+     * LOS LIMITES no son decoracion. Menos de 3 caracteres es ruido y como palabra
+     * de la lista engancharia en mitad de otras. Mas de 120 ya no es un
+     * identificador sino un parrafo, y protegerlo entero equivaldria a no
+     * traducirlo. Y el tope total evita que una web con miles de codigos convierta
+     * cada traduccion en un recorrido por una lista interminable.
+     */
+    public static function remember_protected_texts( array $textos ): void {
+        $limpios = [];
+
+        foreach ( $textos as $texto ) {
+            $texto = trim( preg_replace( '/\s+/u', ' ', (string) $texto ) );
+            $largo = mb_strlen( $texto );
+
+            if ( $largo < 3 || $largo > 120 ) {
+                continue;
+            }
+
+            $limpios[] = $texto;
+        }
+
+        if ( ! $limpios ) {
+            return;
+        }
+
+        $guardados = self::protected_texts();
+        $union     = array_values( array_unique( array_merge( $guardados, $limpios ) ) );
+
+        if ( count( $union ) > self::PROTECTED_MAX ) {
+            $union = array_slice( $union, 0, self::PROTECTED_MAX );
+        }
+
+        // Solo se escribe si hay algo nuevo: esto corre en cada render y una
+        // escritura por visita seria un coste que no paga nada.
+        if ( $union === $guardados ) {
+            return;
+        }
+
+        update_option( self::PROTECTED_TEXTS, $union, false );
+    }
+
+    /**
+     * Los textos marcados como intraducibles, para la lista de «no traducir».
+     */
+    public static function protected_texts(): array {
+        $guardados = get_option( self::PROTECTED_TEXTS, [] );
+
+        return is_array( $guardados ) ? array_values( array_filter( $guardados ) ) : [];
+    }
+
+    /**
+     * XPath que SELECCIONA lo marcado, al reves que no_translate_xpath().
+     */
+    public static function marked_elements_xpath(): string {
+        return '//*[translate(@translate, "NO", "no") = "no"]'
+            . ' | //*[contains(concat(" ", normalize-space(@class), " "), " notranslate ")]'
+            . ' | //*[@data-no-translation]';
+    }
+
+    /** Verdadero solo mientras se construye esa lista a proposito, en `init`. */
+    private static $warming = false;
+
+    /**
+     * La lista ya construida en esta peticion.
+     *
+     * Propiedad de clase y no `static` dentro del metodo para que el calentado
+     * pueda TIRARLA. Si no, una llamada temprana en una peticion sin permiso para
+     * cambiar de locale dejaba memorizada la lista corta —solo el idioma de
+     * origen— y el calentado posterior devolvia esa, sin llegar a guardar nada.
+     */
+    private static $date_words_memo = null;
+
+    /**
+     * Construye la lista de nombres de meses si aun no esta, fuera del render.
+     *
+     * Se llama en `init`. Si ya hay lista guardada no hace nada, asi que el coste
+     * real es una peticion a la semana.
+     */
+    public static function warm_date_words(): void {
+        if ( get_transient( self::DATE_WORDS_CACHE ) ) {
+            return;
+        }
+
+        self::$warming         = true;
+        self::$date_words_memo = null;
+        self::date_words();
+        self::$warming         = false;
+    }
+
+    public static function no_translate_xpath( bool $self = false ): string {
+        $eje = $self ? 'ancestor-or-self' : 'ancestor';
+
+        return '[not(' . $eje . '::*[translate(@translate, "NO", "no") = "no"])]'
+            . '[not(' . $eje . '::*[contains(concat(" ", normalize-space(@class), " "), " notranslate ")])]'
+            . '[not(' . $eje . '::*[@data-no-translation])]';
+    }
+
+    /**
+     * Is this string nothing but a date?
+     *
+     * WHY IT MATTERS. A date is the worst possible thing to send to a translation
+     * engine. It carries no meaning to translate, it is DIFFERENT every day — so
+     * it mints a new dictionary row daily and never reuses one — and the engines
+     * mangle it in ways nobody would predict. Observed in production, all of them
+     * from real pages:
+     *
+     *   9 9月 2026        -> 9月20日              (another day entirely)
+     *   9 Settembre 2026  -> 9 20 Settembre26     (digits shuffled)
+     *   9 9 月 2026       -> 2026年10月9日,纽约   (New York, out of nowhere)
+     *   Added on …        -> «Terminado», «Publicidade em», «Am Dienstag:»
+     *
+     * And it is never necessary: WordPress already writes the date in the target
+     * language through `date_i18n()`. The engine can only make it worse.
+     *
+     * HOW IT IS DECIDED, and why it is deliberately narrow. The string must
+     * contain a DIGIT, and everything else in it must be a month name, a weekday
+     * name, a date connector or punctuation. Requiring the digit is what keeps
+     * «September» on its own translatable — a lone month name may well be a title
+     * or a heading — while «9 September 2026» is not. Month and weekday names come
+     * from WordPress' own locale data, so this works in every language the site
+     * runs, not just the ones we happened to test.
+     */
+    public static function is_only_a_date( string $text ): bool {
+        $text = trim( $text );
+
+        // Hace falta un digito Y una letra. Sin digito no es una fecha («September»
+        // a secas puede ser un titulo y debe traducirse); sin letra es un numero
+        // pelado, que ya lo descarta el filtro de numeros y no es asunto de aqui.
+        if ( $text === '' || ! preg_match( '/\d/u', $text ) || ! preg_match( '/\p{L}/u', $text ) ) {
+            return false;
+        }
+
+        // Too long to be a date; a sentence that merely contains one must stay.
+        if ( mb_strlen( $text ) > 40 ) {
+            return false;
+        }
+
+        $resto = mb_strtolower( $text );
+
+        foreach ( self::date_words() as $palabra ) {
+            if ( $palabra === '' ) {
+                continue;
+            }
+
+            $resto = str_replace( mb_strtolower( $palabra ), ' ', $resto );
+        }
+
+        // Digits, punctuation, spaces and the CJK date markers (年 month 月 day 日)
+        // are all fair game inside a date.
+        $resto = preg_replace( '/[\d\s\p{P}\p{S}年月日]+/u', '', $resto );
+
+        // Bulgarian «г» (година) and Polish «r» (rok) trail their years.
+        $resto = preg_replace( '/^(г|r)$/u', '', trim( (string) $resto ) );
+
+        return trim( (string) $resto ) === '';
+    }
+
+    /**
+     * Month names, weekday names and date connectors, in every locale installed.
+     *
+     * NOT JUST THE SOURCE LANGUAGE. The dates that poison the dictionary are
+     * mostly ALREADY TRANSLATED ones: a page rendered in Spanish emits «9 de
+     * septiembre de 2026», the capture stores it as an original, and the engine
+     * then "translates" it into a different date. To recognise those we need the
+     * month names of the TARGET languages too.
+     *
+     * They are read from the locales WordPress has installed rather than from the
+     * plugin's language settings on purpose: the list of active languages lives in
+     * a different place in each mode (TranslatePress, WPML, Polylang), and tying
+     * this guard to that machinery would make it break in one mode and not the
+     * others. The installed locales are exactly the ones whose dates can appear,
+     * because that is what `date_i18n()` needs to localize them in the first place.
+     *
+     * COST, AND WHY IT IS NOT PAID DURING A PAGE RENDER. Collecting them means
+     * switching locale once per language, which is not something to do in the
+     * middle of building a page — the render has its own forced locale and
+     * disturbing it would be a cure worse than the disease. So the full list is
+     * built only from the admin, cron or WP-CLI, and cached for a week; a front-end
+     * request that finds no cache falls back to the locale already loaded, which
+     * still catches the source-language dates. The cron runs often enough that the
+     * cache is warm within minutes of an install.
+     */
+    private static function date_words(): array {
+        if ( self::$date_words_memo !== null ) {
+            return self::$date_words_memo;
+        }
+
+        $conectores = [ 'de', 'of', 'the', 'del', 'den', 'der', 'il', 'le', 'em', 'on', 'at', 'r', 'г' ];
+
+        $guardadas = get_transient( self::DATE_WORDS_CACHE );
+
+        if ( is_array( $guardadas ) && $guardadas ) {
+            self::$date_words_memo = $guardadas;
+
+            return self::$date_words_memo;
+        }
+
+        $puede_cambiar_locale = self::$warming
+            || is_admin()
+            || wp_doing_cron()
+            || ( defined( 'WP_CLI' ) && WP_CLI );
+
+        $locales = $puede_cambiar_locale
+            ? array_unique( array_merge( [ get_locale() ], (array) get_available_languages() ) )
+            : [ get_locale() ];
+
+        $palabras = $conectores;
+
+        foreach ( $locales as $locale ) {
+            $cambiado = false;
+
+            if ( $locale !== get_locale() ) {
+                $cambiado = switch_to_locale( $locale );
+            }
+
+            $palabras = array_merge( $palabras, self::locale_date_words() );
+
+            if ( $cambiado ) {
+                restore_previous_locale();
+            }
+        }
+
+        $palabras = array_values( array_unique( array_filter( $palabras ) ) );
+
+        // Las mas largas primero: si «September» se quitara despues de «Sep», el
+        // resto «tember» sobreviviria y la fecha ya no se reconoceria.
+        usort( $palabras, static fn( $a, $b ) => mb_strlen( (string) $b ) <=> mb_strlen( (string) $a ) );
+
+        if ( $puede_cambiar_locale ) {
+            set_transient( self::DATE_WORDS_CACHE, $palabras, WEEK_IN_SECONDS );
+        }
+
+        self::$date_words_memo = $palabras;
+
+        return self::$date_words_memo;
+    }
+
+    /**
+     * Month and weekday names of whatever locale is loaded right now.
+     */
+    private static function locale_date_words(): array {
+        global $wp_locale;
+
+        if ( ! $wp_locale instanceof WP_Locale ) {
+            return [];
+        }
+
+        $palabras = [];
+
+        foreach ( [ 'month', 'month_abbrev', 'month_genitive', 'weekday', 'weekday_abbrev' ] as $grupo ) {
+            if ( isset( $wp_locale->$grupo ) && is_array( $wp_locale->$grupo ) ) {
+                $palabras = array_merge( $palabras, array_values( $wp_locale->$grupo ) );
+            }
+        }
+
+        return $palabras;
     }
 
     /**
@@ -2919,7 +3239,8 @@ class Transleti_Batch_Translator {
             '[not(ancestor::style)]' .
             '[not(ancestor::textarea)]' .
             '[not(ancestor::code)]' .
-            '[not(ancestor::pre)]'
+            '[not(ancestor::pre)]' .
+            self::no_translate_xpath()
         );
 
         if ( $text_nodes ) {
@@ -2966,6 +3287,11 @@ class Transleti_Batch_Translator {
             return false;
         }
         if ( ! preg_match( '/[a-zA-Z\x{00C0}-\x{024F}]/u', $text ) ) {
+            return false;
+        }
+        // A bare date has nothing to translate and changes every day: it would
+        // mint a new row daily and come back mangled. See is_only_a_date().
+        if ( self::is_only_a_date( $text ) ) {
             return false;
         }
         return true;

@@ -1001,7 +1001,59 @@ class Transleti_Core {
         } );
     }
 
+    /**
+     * Let `translate="no"` survive being saved into post content.
+     *
+     * WHY THIS IS NEEDED, and it took an end-to-end test to find it. We honour
+     * `translate="no"` when rendering — but WordPress never let it get that far.
+     * `wp_kses()` drops any attribute not on its allow-list, and `translate` is
+     * not on it. So an author who marks a licence number the standard way saves
+     * the page and the marker is silently gone:
+     *
+     *   escrito:  <span translate="no">ESFCTU-0000290…</span>
+     *   guardado: <span>ESFCTU-0000290…</span>
+     *
+     * Nothing warns them. The text then gets translated, and the only clue is a
+     * wrong number on the published page. `class="notranslate"` survived because
+     * `class` is allowed — which is why the older Google convention appeared to
+     * work while the standard one did not.
+     *
+     * ADDED FOR EVERY ELEMENT, on purpose: the marker is meaningful on any tag
+     * that can hold text, and guessing a subset would just move the trap. It is
+     * safe to allow — a global HTML attribute that carries no URL and no script,
+     * so it cannot be used to smuggle anything past kses.
+     *
+     * @param array  $tags    Allowed tags and their attributes.
+     * @param string $context The kses context.
+     * @return array
+     */
+    public function allow_translate_attribute( $tags, $context = '' ) {
+        // Only where prose lives. `pre_user_description` and friends are plain
+        // text, and adding attributes there would be meaningless.
+        if ( ! in_array( $context, [ 'post', 'entry' ], true ) ) {
+            return $tags;
+        }
+
+        if ( ! is_array( $tags ) ) {
+            return $tags;
+        }
+
+        foreach ( $tags as $etiqueta => $atributos ) {
+            if ( is_array( $atributos ) ) {
+                $tags[ $etiqueta ]['translate'] = true;
+            }
+        }
+
+        return $tags;
+    }
+
     private function register_hooks(): void {
+        // Let `translate="no"` survive being saved. This one is registered BEFORE
+        // the connector-mode early return on purpose: it is not a translation
+        // hook, it is what makes the marker usable at all, and a site marks its
+        // identifiers the same way whichever mode it runs in.
+        add_filter( 'wp_kses_allowed_html', [ $this, 'allow_translate_attribute' ], 10, 2 );
+
         // CONNECTOR MODE (see init_components): register only the connector hook
         // set and return, so none of the standalone frontend/cron/gettext hooks
         // below are ever attached. Inert in production (flag off → standalone).
@@ -1160,6 +1212,14 @@ class Transleti_Core {
         // opcion la desactiva sola.
         if ( $is_admin && ! get_option( 'transleti_echoes_unfrozen' ) ) {
             add_action( 'admin_init', array( 'Transleti_Activator', 'unfreeze_echo_translations' ) );
+        }
+
+        // Misma disciplina para las traducciones premium invisibles: en trozos,
+        // desde el escritorio, y reanudando hasta que termine. NO en el arranque
+        // del plugin — una migracion que recorre todas las tablas de golpe al
+        // actualizar es exactamente lo que tumba un servidor.
+        if ( $is_admin && ! get_option( 'transleti_premium_status_fixed' ) ) {
+            add_action( 'admin_init', array( 'Transleti_Activator', 'restore_invisible_premium' ) );
         }
 
         // ---- Admin-only hooks (page rendering, not AJAX) ----

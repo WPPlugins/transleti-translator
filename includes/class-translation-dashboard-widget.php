@@ -53,13 +53,18 @@ class Transleti_Translation_Dashboard_Widget {
             $gettext_total = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $gettext_table)) ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$gettext_table}") : 0;
             // Done = anything the pipeline has already resolved, not just the
             // human-reviewed ones. Counting only status=2 marked machine
-            // translations (1) and engine echoes (4) as pending FOREVER: on a
+            // translations (1) and premium ones (4) as pending FOREVER: on a
             // real site that showed "15,205 strings pending" while every table
             // was in fact at 100%, and the bar could never reach the end.
             //
-            // Status 4 is "the engine returned the text unchanged" — mostly
-            // proper nouns like "Almeria" or "Jalisco". They are resolved, not
-            // pending: retrying them is exactly what we do not want.
+            // Status 4 is PREMIUM_TRANSLATED — a finished translation from the
+            // premium engine, not an echo. (An earlier version of this comment
+            // said 4 meant "the engine returned the text unchanged". That is
+            // wrong and it mattered: those 15.205 strings were good translations
+            // that were not being shown, which is a different bug entirely. The
+            // echo is LT_FAILED = 3.) New rows are no longer written as 4 — the
+            // status is invisible to TranslatePress — but old ones are still
+            // counted here until the migration converts them.
             $gettext_done = $gettext_total ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$gettext_table} WHERE status IN (1,2,4)") : 0;
 
             // Counted straight from status=0, the same way the dictionary does

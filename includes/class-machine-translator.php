@@ -1346,6 +1346,16 @@ class Transleti_Machine_Translator {
             $words[] = 'WordPress';
             $words[] = 'WooCommerce';
 
+            // Lo que la propia web marco con `translate="no"`. Excluir el nodo
+            // basta para la pagina, pero NO para la meta description, que se arma
+            // sin etiquetas: ahi el texto protegido viaja dentro de una frase que
+            // si hay que traducir, y sin esto el motor se lo lleva por delante.
+            // Un numero de licencia mal en lo que lee Google es exactamente el
+            // sitio donde no puede estar mal.
+            if ( class_exists( 'Transleti_Batch_Translator' ) ) {
+                $words = array_merge( $words, Transleti_Batch_Translator::protected_texts() );
+            }
+
             // Auto-protect the site's brand name extracted from blogname. Many
             // sites set blogname to a full SEO phrase ("Brand - Tagline" or
             // "Brand | Subtitle") — using the entire phrase as a DNT word would

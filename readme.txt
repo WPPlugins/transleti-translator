@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.49
+Stable tag: 1.9.50
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,6 +167,11 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.50 =
+* Fix: **text you marked as untranslatable was translated anyway.** The standard way to protect an identifier — a licence number, a product code, a catalogue reference — is to mark it with `translate="no"`, and it did nothing at all. Two things were wrong at once: the plugin did not look at the mark, and WordPress removed the mark when you saved the page, so there was no sign anything had gone wrong until a wrong number appeared on the published page. A tourist licence number came back from the translation service with six digits missing. Marks are now kept when you save and respected everywhere — in the text, in image descriptions, and in the page description that search engines read, where the identifier used to travel inside a sentence that did need translating. `class="notranslate"` works as well.
+* Fix: **paid translations were invisible on sites running TranslatePress.** Translations produced by the premium engine were stored with a marker TranslatePress does not recognise, so it never showed them: the page kept the original English and marked that text as "do not translate", which then stopped this plugin from touching it either. The wording stayed in the original language permanently, with the finished translation sitting in the database right beside it. On one site this affected 29,101 strings across 12 languages. New translations are stored in a form TranslatePress reads, and the ones already stored are converted on upgrade — gradually, a few seconds at a time from the admin, so a large site is not slowed down. Nothing is deleted and nothing is translated again.
+* Fix: **dates were sent for translation, and came back as other dates.** A date has nothing to translate — your site already writes it in the right language — but it was collected like any other text, and a different one arrives every day, so each day added a new entry that had never been seen before. Some came back mangled: a Japanese date turned into a different day, an Italian one had its digits shuffled, and a Chinese one arrived with a city name inserted into it. Dates are now left alone, which also stops the stored text growing by a few entries a day for no reason.
+
 = 1.9.49 =
 * Fix: **text could stay in your original language for good, on sites running TranslatePress.** When the translation service was busy or a request failed, it sometimes returned the text exactly as it was sent. That was stored as the finished translation, so the phrase stayed in the original language and nothing ever tried it again — a momentary hiccup became permanent. Wording that repeats unchanged is now retried a few times before being accepted, while single words that genuinely stay the same in every language, such as product names or units, are still accepted straight away.
 
@@ -180,6 +185,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.50 =
+Important for TranslatePress users on the premium engine: paid translations were stored in a form TranslatePress cannot read, so they were never shown. Also fixes text marked `translate="no"` being translated anyway, and dates coming back as a different date.
 
 = 1.9.49 =
 Recommended for TranslatePress users: a busy moment on the translation service could leave wording stuck in your original language permanently, because the unchanged text was stored as the finished translation. It is now retried instead.
