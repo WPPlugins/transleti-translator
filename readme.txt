@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.50
+Stable tag: 1.9.51
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,6 +167,11 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.51 =
+* Improvement: **search engines are only told about pages that are already translated.** The XML sitemap and the hreflang tags listed every page in every language, including the ones still waiting for their translation, which answer with the temporary "translation in progress" page. On a large catalogue that was most of the sitemap, and a search engine that meets that many temporary errors slows down crawling of the whole site — translated pages included. Each page now joins the sitemap and the hreflang tags of a language as soon as it is served translated in that language, using the same rule as the "translation in progress" page. For sites running TranslatePress.
+* Improvement: **pages no longer wait for the translation service while a visitor is loading them.** Text that had not been translated yet was sent for translation during the page load, so the visitor waited for the translation service. It is now translated in the background; until the next pass, a few minutes later, it shows in the original language. Sites that prefer the old behaviour can raise the limit with the `transleti_max_render_translations` filter.
+* Fix: **on slow servers, pages could stay on the "translation in progress" page for good.** The crawler that collects the text of each page gave up after 5 seconds. Where an uncached page takes longer than that to build, every visit counted as a failure, the queue stopped moving and the page never came out of the waiting page. It now waits up to 30 seconds, adjustable with the `transleti_crawl_timeout` filter.
+
 = 1.9.50 =
 * Fix: **text you marked as untranslatable was translated anyway.** The standard way to protect an identifier — a licence number, a product code, a catalogue reference — is to mark it with `translate="no"`, and it did nothing at all. Two things were wrong at once: the plugin did not look at the mark, and WordPress removed the mark when you saved the page, so there was no sign anything had gone wrong until a wrong number appeared on the published page. A tourist licence number came back from the translation service with six digits missing. Marks are now kept when you save and respected everywhere — in the text, in image descriptions, and in the page description that search engines read, where the identifier used to travel inside a sentence that did need translating. `class="notranslate"` works as well.
 * Fix: **paid translations were invisible on sites running TranslatePress.** Translations produced by the premium engine were stored with a marker TranslatePress does not recognise, so it never showed them: the page kept the original English and marked that text as "do not translate", which then stopped this plugin from touching it either. The wording stayed in the original language permanently, with the finished translation sitting in the database right beside it. On one site this affected 29,101 strings across 12 languages. New translations are stored in a form TranslatePress reads, and the ones already stored are converted on upgrade — gradually, a few seconds at a time from the admin, so a large site is not slowed down. Nothing is deleted and nothing is translated again.
@@ -185,6 +190,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.51 =
+Recommended for large TranslatePress sites: the sitemap and hreflang tags now list only pages that are already translated, so search engines stop running into pages that are still being translated. Pages also load faster, because they no longer wait for the translation service.
 
 = 1.9.50 =
 Important for TranslatePress users on the premium engine: paid translations were stored in a form TranslatePress cannot read, so they were never shown. Also fixes text marked `translate="no"` being translated anyway, and dates coming back as a different date.

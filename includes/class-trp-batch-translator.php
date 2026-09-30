@@ -1191,7 +1191,11 @@ class Transleti_TRP_Batch_Translator {
                 }
 
                 $response = wp_remote_get($translated_url, array(
-                    'timeout'     => 5,
+                    // Filterable, 30 s by default. Where the site's own domain goes
+                    // through a proxy or a slow uplink, an uncached page can take
+                    // well over 5 s to render, and every timeout counted as a failed
+                    // crawl: the queue stopped advancing and pages stayed behind 503.
+                    'timeout'     => max(5, (int) apply_filters('transleti_crawl_timeout', 30)),
                     'sslverify'   => false,
                     'user-agent'  => 'TRP-Crawler/1.0 (internal string discovery)',
                     'blocking'    => true,

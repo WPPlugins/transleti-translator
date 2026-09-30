@@ -53,8 +53,13 @@ class Transleti_LibreTranslate_Translator extends TRP_Machine_Translator {
         $is_ajax_request = (defined('DOING_AJAX') && DOING_AJAX) || (defined('REST_REQUEST') && REST_REQUEST) || (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower(sanitize_text_field(wp_unslash($_SERVER['HTTP_X_REQUESTED_WITH']))) === 'xmlhttprequest');
         $is_background_cli = (php_sapi_name() === 'cli' || defined('WP_CLI'));
 
-        // On-the-fly enabled: LibreTranslate has Redis queue, no rate limits
-        $max_translations_on_render = 100;  // Translate up to 100 strings per page render
+        // ON-THE-FLY OFF BY DEFAULT. Transleti principle: never HTTP-to-LT on a
+        // frontend page render (blocking the render is bad for UX/SEO). The cron
+        // batch fills TRP's tables proactively via the Redis queue; strings not
+        // yet translated fall back to the source language until the next batch
+        // tick. Filterable for a per-site override. CLI/batch and AJAX (below)
+        // keep translating -- the batch does the real work, the editor is explicit.
+        $max_translations_on_render = (int) apply_filters( 'transleti_max_render_translations', 0 );
         $max_translations_on_ajax = 200;    // AJAX can handle more
 
         // CLI/batch mode: no limit - translate everything

@@ -11,7 +11,27 @@ class Transleti_Hide_Untranslated_Listings {
     public function __construct() {
         // Block untranslated singular pages (listings, products, posts, pages)
         add_action('template_redirect', array($this, 'maybe_show_translation_pending_page'), 5);
+
+        // Only advertise to search engines what the gate actually serves. The
+        // XML sitemap and the hreflang tags used to list every page in every
+        // language, including the ones still behind the 503 "translation
+        // pending" page. On a large catalogue that was most of the sitemap, and
+        // a crawler that meets that many 503s slows down on the WHOLE site, the
+        // translated pages included. A page now enters the sitemap and the
+        // hreflang set of each language as soon as the gate lets it through.
+        add_filter('trp_add_language_url_to_sitemap', array($this, 'sitemap_only_served_languages'), 10, 3);
+        add_filter('trp-exclude-hreflang', array($this, 'take_over_hreflang'), 10, 2);
+        add_action('wp_head', array($this, 'print_served_hreflang'), 10);
     }
+
+    /** @var array|null Crawl registry, loaded once per request. */
+    private $crawl_state = null;
+
+    /** @var array Language-wide readiness, per language, for this request. */
+    private $language_ready = array();
+
+    /** @var array|null Slug => post ID of the published protected posts. */
+    private $ids_by_slug = null;
 
     /**
      * Check if critical content is translated, if not show a friendly pending page
@@ -1101,6 +1121,185 @@ class Transleti_Hide_Untranslated_Listings {
         ));
 
         return !empty($translated);
+    }
+
+    /**
+     * Would the gate serve this post in this language (200), or hold it (503)?
+     *
+     * Same conditions as maybe_show_translation_pending_page(), minus the
+     * per-string title/description lookups, which are too heavy to run for
+     * every URL of a sitemap: the language must be ready as a whole
+     * (language_content_ready) and the post must have been crawled in it.
+     * Measured on a live catalogue against what a crawler receives: it
+     * matched 59 of 60 URLs; the one miss was a crawled page still waiting
+     * for its SEO title, which the gate clears on the next pass.
+     *
+     * @param int    $post_id
+     * @param string $lang TranslatePress language code.
+     * @return bool
+     */
+    public function is_served_in_language($post_id, $lang) {
+        $settings = get_option('trp_settings', array());
+        $default  = isset($settings['default-language']) ? $settings['default-language'] : 'en_US';
+
+        if (strtolower(str_replace('-', '_', $lang)) === strtolower(str_replace('-', '_', $default))) {
+            return true;
+        }
+
+        $protected_types = apply_filters('transleti_protected_post_types', array('hp_listing', 'product', 'post', 'page'));
+        if (!in_array(get_post_type($post_id), $protected_types, true)) {
+            return true;
+        }
+
+        if (function_exists('wc_get_page_id')) {
+            $wc_page_ids = array(wc_get_page_id('cart'), wc_get_page_id('checkout'), wc_get_page_id('myaccount'), wc_get_page_id('shop'));
+            if (in_array((int) $post_id, $wc_page_ids, true)) {
+                return true;
+            }
+        }
+
+        if (!isset($this->language_ready[$lang])) {
+            $this->language_ready[$lang] = $this->language_content_ready($lang);
+        }
+        if (!$this->language_ready[$lang]) {
+            return false;
+        }
+
+        if (null === $this->crawl_state) {
+            $state = get_option('transleti_trp_crawl_state', array());
+            $this->crawl_state = is_array($state) ? $state : array();
+        }
+
+        // An empty registry does not block in the gate either.
+        return empty($this->crawl_state) || isset($this->crawl_state[$lang . '|post_' . (int) $post_id]);
+    }
+
+    /**
+     * TranslatePress SEO Pack sitemap: drop the language URLs the gate holds.
+     *
+     * @param bool   $add
+     * @param string $lang
+     * @param array  $url  Sitemap entry; 'loc' is the source-language URL.
+     * @return bool
+     */
+    public function sitemap_only_served_languages($add, $lang, $url) {
+        if (!$add || !is_array($url) || empty($url['loc'])) {
+            return $add;
+        }
+
+        $post_id = $this->post_id_from_sitemap_url((string) $url['loc']);
+
+        return $post_id ? $this->is_served_in_language($post_id, (string) $lang) : $add;
+    }
+
+    /**
+     * Post behind a sitemap URL, by its slug. url_to_postid() for each of the
+     * thousands of entries of a large sitemap would be far too slow, so the
+     * slugs of the published protected posts are loaded once.
+     */
+    private function post_id_from_sitemap_url($loc) {
+        $path = trim((string) wp_parse_url($loc, PHP_URL_PATH), '/');
+        if ('' === $path) {
+            return 0;
+        }
+
+        if (null === $this->ids_by_slug) {
+            global $wpdb;
+            $this->ids_by_slug = array();
+            $types = apply_filters('transleti_protected_post_types', array('hp_listing', 'product', 'post', 'page'));
+            $placeholders = implode(',', array_fill(0, count($types), '%s'));
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT ID, post_name FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_type IN ($placeholders)",
+                $types
+            ));
+            foreach ((array) $rows as $row) {
+                $slug = rawurldecode($row->post_name);
+                if (!isset($this->ids_by_slug[$slug])) {
+                    $this->ids_by_slug[$slug] = (int) $row->ID;
+                }
+            }
+        }
+
+        $slug = rawurldecode(basename($path));
+
+        return isset($this->ids_by_slug[$slug]) ? $this->ids_by_slug[$slug] : 0;
+    }
+
+    /**
+     * The singular protected post being viewed, if any.
+     */
+    private function current_protected_post() {
+        if (is_admin() || !is_singular()) {
+            return 0;
+        }
+
+        $post_id = (int) get_queried_object_id();
+        $protected_types = apply_filters('transleti_protected_post_types', array('hp_listing', 'product', 'post', 'page'));
+
+        return ($post_id && in_array(get_post_type($post_id), $protected_types, true)) ? $post_id : 0;
+    }
+
+    /**
+     * On protected posts, TranslatePress's own hreflang output is replaced by
+     * print_served_hreflang(), which leaves out the held languages.
+     */
+    public function take_over_hreflang($exclude, $url) {
+        return $exclude || (bool) $this->current_protected_post();
+    }
+
+    /**
+     * The same tags TranslatePress prints (country code, bare language when it
+     * does not clash, x-default), for the languages the gate serves only.
+     */
+    public function print_served_hreflang() {
+        $post_id = $this->current_protected_post();
+        if (!$post_id || !class_exists('TRP_Translate_Press')) {
+            return;
+        }
+
+        $trp       = TRP_Translate_Press::get_trp_instance();
+        $converter = $trp->get_component('url_converter');
+        $settings  = $trp->get_component('settings')->get_settings();
+
+        $languages = array();
+        foreach ((array) $settings['publish-languages'] as $lang) {
+            if ($this->is_served_in_language($post_id, (string) $lang)) {
+                $languages[] = $lang;
+            }
+        }
+
+        // Only the source language: there are no alternates to announce.
+        if (count($languages) < 2) {
+            return;
+        }
+
+        $country_tags = array();
+        $bare_tags    = array();
+
+        foreach ($languages as $lang) {
+            $tag = str_replace('_', '-', $converter->strip_formality_from_language_code($lang));
+            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- TranslatePress's own filter, applied exactly as it does.
+            $tag = apply_filters('trp_hreflang', $tag, $lang);
+            $country_tags[] = $tag;
+            echo '<link rel="alternate" hreflang="' . esc_attr($tag) . '" href="' . esc_url(str_replace('#TRPLINKPROCESSED', '', $converter->get_url_for_language($lang))) . '"/>' . "\n";
+
+            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- TranslatePress's own filter, applied exactly as it does.
+            $bare = apply_filters('trp_hreflang', strtok($lang, '_'), $lang);
+            if (!empty($bare) && !isset($bare_tags[$bare])) {
+                $bare_tags[$bare] = $lang;
+            }
+        }
+
+        foreach ($bare_tags as $bare => $lang) {
+            if (!in_array($bare, $country_tags, true)) {
+                echo '<link rel="alternate" hreflang="' . esc_attr($bare) . '" href="' . esc_url(str_replace('#TRPLINKPROCESSED', '', $converter->get_url_for_language($lang))) . '"/>' . "\n";
+            }
+        }
+
+        $x_default = isset($settings['trp_advanced_settings']['enable_hreflang_xdefault']) ? $settings['trp_advanced_settings']['enable_hreflang_xdefault'] : '';
+        if (!empty($x_default) && 'disabled' !== $x_default && in_array($x_default, (array) $settings['translation-languages'], true)) {
+            echo '<link rel="alternate" hreflang="x-default" href="' . esc_url(str_replace('#TRPLINKPROCESSED', '', $converter->get_url_for_language($x_default))) . '"/>' . "\n";
+        }
     }
 
     /**

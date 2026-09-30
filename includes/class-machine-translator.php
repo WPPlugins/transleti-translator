@@ -95,6 +95,20 @@ class Transleti_Machine_Translator {
         $source_iso = $languages ? $languages->get_iso_code( $source_lang ) : substr( $source_lang, 0, 2 );
         $target_iso = $languages ? $languages->get_iso_code( $target_lang ) : substr( $target_lang, 0, 2 );
 
+        // Decorative wrapping quotes (❝ ❞ « » “ ” …) make Argos echo the whole
+        // string back untranslated. Peel them off, translate the core, and
+        // reattach them to the result. Same idea as the ALL-CAPS handling.
+        $wrap_pre = []; $wrap_suf = []; $wrap_full = [];
+        foreach ( $strings as $wk => $ws ) {
+            list( $wp, $wc, $wsuf ) = $this->strip_wrapping( (string) $ws );
+            if ( $wp !== '' || $wsuf !== '' ) {
+                $wrap_full[ $wk ] = (string) $ws;
+                $wrap_pre[ $wk ]  = $wp;
+                $wrap_suf[ $wk ]  = $wsuf;
+                $strings[ $wk ]   = $wc;
+            }
+        }
+
         // Protect special content and prepare for API
         $protected = [];
         $texts_for_api = [];
@@ -172,14 +186,16 @@ class Transleti_Machine_Translator {
                             // stripping). Bad LT outputs (including foreign-script
                             // contamination) fail the signals and are dropped.
                             if ( $this->should_accept_echo( $original_string, $translated, $protected[ $original_key ] ) ) {
-                                $results[ $original_string ] = $original_string;
+                                $rk = isset( $wrap_full[ $original_key ] ) ? $wrap_full[ $original_key ] : $original_string;
+                                $results[ $rk ] = $rk;
                             }
                             continue;
                         }
                         $translated = $retry;
                     }
 
-                    $results[ $original_string ] = $translated;
+                    $rk = isset( $wrap_full[ $original_key ] ) ? $wrap_full[ $original_key ] : $original_string;
+                    $results[ $rk ] = ( $wrap_pre[ $original_key ] ?? '' ) . $translated . ( $wrap_suf[ $original_key ] ?? '' );
                 }
             }
         }
@@ -241,6 +257,27 @@ class Transleti_Machine_Translator {
      * and lowercasing a short one risks turning it into a common word the engine
      * would then happily translate ("IT" → "it" → "él").
      */
+    /**
+     * Peel decorative wrapping quotation marks off a phrase so the engine
+     * sees plain translatable text. Argos short-circuits and echoes the input
+     * when it starts with a glyph like ❝/«/“, leaving the whole phrase
+     * untranslated. ASCII " ' are intentionally excluded (they appear
+     * mid-sentence in ordinary copy and translate fine). Returns
+     * [prefix, core, suffix]; caller translates core and reattaches.
+     */
+    private function strip_wrapping( string $text ): array {
+        $wrap = "\u{275d}\u{275e}\u{276e}\u{276f}\u{00ab}\u{00bb}\u{201c}\u{201d}\u{201e}\u{201f}\u{2039}\u{203a}\u{2018}\u{2019}\u{300c}\u{300d}\u{300e}\u{300f}\u{301d}\u{301e}";
+        $cls  = '[\\s' . preg_quote( $wrap, '/' ) . ']';
+        $prefix = ''; $suffix = ''; $core = $text;
+        if ( preg_match( '/^(' . $cls . '+)(.*)$/us', $core, $m ) ) { $prefix = $m[1]; $core = $m[2]; }
+        if ( preg_match( '/^(.*?)(' . $cls . '+)$/us', $core, $m ) ) { $core = $m[1]; $suffix = $m[2]; }
+        $has_wrap = '/[' . preg_quote( $wrap, '/' ) . ']/u';
+        if ( preg_match( $has_wrap, $prefix . $suffix ) && preg_match( '/\\p{L}/u', $core ) ) {
+            return [ $prefix, $core, $suffix ];
+        }
+        return [ '', $text, '' ];
+    }
+
     private function is_shouting( string $text ): bool {
         if ( ! preg_match( '/\s/u', trim( $text ) ) ) {
             return false;
