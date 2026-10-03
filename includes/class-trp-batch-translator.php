@@ -1132,101 +1132,64 @@ class Transleti_TRP_Batch_Translator {
             $force_crawl[$lang] = $this->language_has_no_strings($default, $lang);
         }
 
-        // Find which language has the most uncrawled pages
-        $lang_pending = array();
-        foreach ($target_langs as $lang) {
-            $count = 0;
-            foreach ($urls as $page) {
-                $key = $lang . '|' . $page['id'];
-                if (!empty($force_crawl[$lang])
-                    || !isset($crawl_state[$key])
-                    || ($now - $crawl_state[$key]) > self::CRAWL_INTERVAL) {
-                    $count++;
-                }
-            }
-            $lang_pending[$lang] = $count;
-        }
-
-        $total_pending = array_sum($lang_pending);
-        if ($total_pending === 0) return;
-
         // Round-robin: start from last crawl language index
         $crawl_lang_idx = (int) get_option('transleti_trp_crawl_lang_idx', 0);
         $n_langs = count($target_langs);
+
+        // Decide WHAT to crawl first, then crawl it. See plan_crawl().
+        $queue = self::plan_crawl($urls, $target_langs, $crawl_state, $force_crawl, $crawl_lang_idx, $now, self::CRAWL_BATCH_SIZE, self::CRAWL_INTERVAL);
+        if (empty($queue)) return;
+
         $crawled = 0;
-        $batch = self::CRAWL_BATCH_SIZE;
         $crawl_fails = get_option('transleti_trp_crawl_fails', array());
         if (!is_array($crawl_fails)) {
             $crawl_fails = array();
         }
         $state_dirty = false;
 
-        // Rotate through languages
         $crawl_start = microtime(true);
-        for ($attempt = 0; $attempt < $n_langs && $crawled < $batch; $attempt++) {
+        foreach ($queue as $item) {
             if ((microtime(true) - $crawl_start) >= self::CRAWL_TIME_BUDGET) break;
-            $idx = ($crawl_lang_idx + $attempt) % $n_langs;
-            $lang = $target_langs[$idx];
 
-            if ($lang_pending[$lang] === 0) continue;
+            $lang = $item[0];
+            $page = $item[1];
+            $key  = $lang . '|' . $page['id'];
 
             $lang_slug = isset($url_slugs[$lang]) ? $url_slugs[$lang] : strtolower($lang);
-            $per_lang = max(1, (int) ceil(($batch - $crawled) / max(1, $n_langs - $attempt)));
-
-            $lang_crawled = 0;
-            foreach ($urls as $page) {
-                if ($lang_crawled >= $per_lang) break;
-                if ((microtime(true) - $crawl_start) >= self::CRAWL_TIME_BUDGET) break;
-
-                $key = $lang . '|' . $page['id'];
-                if (empty($force_crawl[$lang])
-                    && isset($crawl_state[$key])
-                    && ($now - $crawl_state[$key]) <= self::CRAWL_INTERVAL) {
-                    continue;
-                }
-
-                $translated_url = $this->build_crawl_url($page['url'], $lang_slug, $url_slugs);
-                if ($translated_url === '') {
-                    continue;
-                }
-
-                $response = wp_remote_get($translated_url, array(
-                    // Filterable, 30 s by default. Where the site's own domain goes
-                    // through a proxy or a slow uplink, an uncached page can take
-                    // well over 5 s to render, and every timeout counted as a failed
-                    // crawl: the queue stopped advancing and pages stayed behind 503.
-                    'timeout'     => max(5, (int) apply_filters('transleti_crawl_timeout', 30)),
-                    'sslverify'   => false,
-                    'user-agent'  => 'TRP-Crawler/1.0 (internal string discovery)',
-                    'blocking'    => true,
-                ));
-
-                if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) < 400) {
-                    $crawl_state[$key] = $now;
-                    $crawled++;
-                    $lang_crawled++;
-                    unset($crawl_fails[$key]);
-                    $state_dirty = true;
-                } else {
-                    // A page that cannot be fetched must NOT be retried forever.
-                    // Only successes used to be recorded, so one permanently broken
-                    // URL (a redirect loop, a 404, a plugin fatal) stayed at the head
-                    // of the queue and every later page waited behind it — the crawl
-                    // looked alive while advancing nothing. After MAX_CRAWL_FAILS
-                    // tries the page is marked as visited so the queue moves on; the
-                    // normal CRAWL_INTERVAL will bring it back later, by which time
-                    // whatever broke it may well be fixed.
-                    $crawl_fails[$key] = (isset($crawl_fails[$key]) ? (int) $crawl_fails[$key] : 0) + 1;
-                    if ($crawl_fails[$key] >= self::MAX_CRAWL_FAILS) {
-                        $crawl_state[$key] = $now;
-                        unset($crawl_fails[$key]);
-                        $lang_crawled++; // counts as "dealt with" so the per-language slice advances
-                    }
-                    $state_dirty = true;
-                }
-
-                usleep(10000); // 10ms between requests
+            $translated_url = $this->build_crawl_url($page['url'], $lang_slug, $url_slugs);
+            if ($translated_url === '') {
+                continue;
             }
+
+            $response = wp_remote_get($translated_url, array(
+                // Filterable, 30 s by default. Where the site's own domain goes
+                // through a proxy or a slow uplink, an uncached page can take
+                // well over 5 s to render, and every timeout counted as a failed
+                // crawl: the queue stopped advancing and pages stayed behind 503.
+                'timeout'     => max(5, (int) apply_filters('transleti_crawl_timeout', 30)),
+                'sslverify'   => false,
+                'user-agent'  => 'TRP-Crawler/1.0 (internal string discovery)',
+                'blocking'    => true,
+            ));
+
+            if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) < 400) {
+                $crawl_state[$key] = $now;
+                $crawled++;
+                unset($crawl_fails[$key]);
+                $state_dirty = true;
+            } else {
+                // A page that cannot be fetched must NOT be retried forever.
+                // After MAX_CRAWL_FAILS tries it is marked as visited so the
+                // queue moves on; the normal CRAWL_INTERVAL brings it back later.
+                $crawl_fails[$key] = (isset($crawl_fails[$key]) ? (int) $crawl_fails[$key] : 0) + 1;
+                if ($crawl_fails[$key] >= self::MAX_CRAWL_FAILS) {
+                    $crawl_state[$key] = $now;
+                    unset($crawl_fails[$key]);
+                }
+                $state_dirty = true;
+            }
+
+            usleep(10000); // 10ms between requests
         }
 
         if ($state_dirty) {
@@ -1247,6 +1210,62 @@ class Transleti_TRP_Batch_Translator {
     }
 
     /**
+     * Pick the pages to crawl in this run, in order.
+     *
+     * NEW PAGES FIRST. A page that was never crawled in a language is served
+     * behind the pending-translation page (503) until it is; a page crawled
+     * more than CRAWL_INTERVAL ago is already live and only being refreshed.
+     * Both used to share one queue walked in a fixed order, so on a large site
+     * the weekly refresh of thousands of live pages sat in front of a listing
+     * published today, and a newly added language waited days for its home
+     * page. Now every run spends its budget on never-crawled pages first, and
+     * only what is left on refreshes.
+     *
+     * Within each phase the budget is shared round-robin between languages,
+     * starting at $lang_idx, exactly as before. Pure function: no I/O.
+     *
+     * @return array List of array( $lang, $page ).
+     */
+    public static function plan_crawl(array $urls, array $langs, array $state, array $force, $lang_idx, $now, $batch, $interval) {
+        $queue  = array();
+        $n      = count($langs);
+        if ($n === 0 || $batch <= 0) {
+            return $queue;
+        }
+
+        $phases = array(
+            // Never crawled (or the language must be rediscovered).
+            function ($lang, $key) use ($state, $force) {
+                return !empty($force[$lang]) || !isset($state[$key]);
+            },
+            // Crawled, but due for a refresh.
+            function ($lang, $key) use ($state, $force, $now, $interval) {
+                return empty($force[$lang]) && isset($state[$key]) && ($now - $state[$key]) > $interval;
+            },
+        );
+
+        $taken = array();
+        foreach ($phases as $wanted) {
+            for ($attempt = 0; $attempt < $n && count($queue) < $batch; $attempt++) {
+                $lang     = $langs[((int) $lang_idx + $attempt) % $n];
+                $per_lang = max(1, (int) ceil(($batch - count($queue)) / max(1, $n - $attempt)));
+                $got      = 0;
+                foreach ($urls as $page) {
+                    if ($got >= $per_lang) break;
+                    $key = $lang . '|' . $page['id'];
+                    if (isset($taken[$key]) || !$wanted($lang, $key)) continue;
+                    $queue[] = array($lang, $page);
+                    $taken[$key] = true;
+                    $got++;
+                }
+            }
+            if (count($queue) >= $batch) break;
+        }
+
+        return $queue;
+    }
+
+    /**
      * Get all crawlable URLs (published posts + public taxonomy terms).
      */
     /**
@@ -1255,6 +1274,16 @@ class Transleti_TRP_Batch_Translator {
      */
     public function invalidate_crawl_urls() {
         delete_transient('transleti_trp_crawl_urls');
+    }
+
+    /**
+     * Is this a WooCommerce product that belongs to another post (e.g. the
+     * checkout product HivePress attaches to each listing)?
+     */
+    private function is_child_product($pid) {
+        if (get_post_type($pid) !== 'product') return false;
+        $parent = (int) wp_get_post_parent_id($pid);
+        return $parent > 0 && get_post_type($parent) !== 'product';
     }
 
     private function get_crawlable_urls() {
@@ -1268,12 +1297,33 @@ class Transleti_TRP_Batch_Translator {
             'fields'         => 'ids',
         ));
 
+        $front = (int) get_option('page_on_front');
+        $first = array();
         foreach ($posts as $pid) {
+            // A WooCommerce product attached to another content item (HivePress
+            // creates one per listing for checkout) redirects to that item:
+            // crawling it only renders the parent page again. On a listings
+            // site this was half of all crawl work.
+            if (apply_filters('transleti_skip_crawl_post', $this->is_child_product($pid), $pid)) continue;
+
             $permalink = get_permalink($pid);
             if (!$permalink) continue;
             $permalink = str_replace('http://', 'https://', $permalink);
-            $urls[] = array('id' => 'post_' . $pid, 'url' => $permalink);
+            $item = array('id' => 'post_' . $pid, 'url' => $permalink);
+
+            // Home page and regular pages first: they are what a visitor of a
+            // newly added language lands on.
+            if ((int) $pid === $front || get_post_type($pid) === 'page') {
+                if ((int) $pid === $front) {
+                    array_unshift($first, $item);
+                } else {
+                    $first[] = $item;
+                }
+            } else {
+                $urls[] = $item;
+            }
         }
+        $urls = array_merge($first, $urls);
 
         $taxonomies = get_taxonomies(array('public' => true), 'names');
         foreach ($taxonomies as $tax) {

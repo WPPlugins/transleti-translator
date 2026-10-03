@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.51
+Stable tag: 1.9.52
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,6 +167,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.52 =
+* Improvement: **new pages are translated first.** The crawler that collects the text of each page walked one long queue in a fixed order, mixing pages that had never been translated with the weekly refresh of pages that were already live. On a large site a page published today — or the home page of a language just added — could wait behind thousands of refreshes, showing the "translation in progress" page for days. Each run now spends its time on pages never translated first, and only what is left on refreshes. The home page and regular pages go first, so a newly added language is usable within minutes.
+* Improvement: **no time wasted on pages that only redirect.** WooCommerce products attached to another item — for example the checkout product a listing plugin creates for each listing — redirect to that item, so crawling them only rendered the same page again. On a listings site this was half of all crawling. They are now skipped; the `transleti_skip_crawl_post` filter lets you skip other content.
 = 1.9.51 =
 * Improvement: **search engines are only told about pages that are already translated.** The XML sitemap and the hreflang tags listed every page in every language, including the ones still waiting for their translation, which answer with the temporary "translation in progress" page. On a large catalogue that was most of the sitemap, and a search engine that meets that many temporary errors slows down crawling of the whole site — translated pages included. Each page now joins the sitemap and the hreflang tags of a language as soon as it is served translated in that language, using the same rule as the "translation in progress" page. For sites running TranslatePress.
 * Improvement: **pages no longer wait for the translation service while a visitor is loading them.** Text that had not been translated yet was sent for translation during the page load, so the visitor waited for the translation service. It is now translated in the background; until the next pass, a few minutes later, it shows in the original language. Sites that prefer the old behaviour can raise the limit with the `transleti_max_render_translations` filter.
@@ -190,6 +193,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.52 =
+Recommended for large TranslatePress sites and for anyone adding a language: never-translated pages are now crawled before the weekly refresh, so new pages and new languages appear in hours instead of days.
 
 = 1.9.51 =
 Recommended for large TranslatePress sites: the sitemap and hreflang tags now list only pages that are already translated, so search engines stop running into pages that are still being translated. Pages also load faster, because they no longer wait for the translation service.
