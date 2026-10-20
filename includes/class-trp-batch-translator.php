@@ -1392,8 +1392,10 @@ class Transleti_TRP_Batch_Translator {
             foreach ($translations as $i => $val) {
                 if ($val !== null && $this->is_same_text($originals[$i], $val)) {
                     // Only retry phrases with 3+ words (skip short terms)
-                    // Also skip Latin placeholder text (lorem ipsum)
+                    // Also skip Latin placeholder text (lorem ipsum), and codes such as
+                    // registration numbers: the engine is right to leave those unchanged.
                     if (str_word_count($originals[$i]) >= 3
+                        && !Transleti_Retry_Casing::is_code_like($originals[$i])
                         && !preg_match('/\b(lorem|ipsum|mollis|vivamus|senectus|pretium|primis|habitasse|ultricies|tortor|fusce|morbi|volutpat|risus|curae|malesuada|lacus|convallis|eleifend|facilisi|blandit|cursus|gravida|sociis|dapibus|feugiat|suscipit|taciti|sagittis|euismod|aptent|nullam|netus)\b/i', $originals[$i])) {
                         $retry = $this->retry_untranslated_segment($originals[$i], $source_code, $target_code);
                         if ($retry !== null) {
@@ -1440,13 +1442,15 @@ class Transleti_TRP_Batch_Translator {
     private function retry_untranslated_segment($text, $source, $target) {
         if (!$this->api) return null;
 
-        // Protect HTML entities and shortcodes before normalization
-        list($text, $sc_map) = $this->protect_special_content($text);
+        // Casing style is read from the source as written, before any token replaces
+        // part of it (see Transleti_Retry_Casing::detect for why the old "two capitals
+        // anywhere" rule title-cased plain sentences).
+        $style = Transleti_Retry_Casing::detect($text);
 
-        // Detect casing style for restoration
-        $is_upper = (mb_strtoupper($text, 'UTF-8') === $text);
-        $is_title = (!$is_upper && preg_match('/^[A-Z\p{Lu}]/u', $text)
-                     && preg_match_all('/\b[A-Z\p{Lu}]/u', $text) >= 2);
+        // Protect HTML entities and shortcodes before normalization, then the format
+        // placeholders (%1$s...) so the lowercasing and casing restore cannot alter them.
+        list($text, $sc_map) = $this->protect_special_content($text);
+        list($text, $fmt_map) = Transleti_Retry_Casing::protect($text);
 
         // --- Strategy 1: Normalize & contextualize ---
         $normalized = str_replace(array('&amp;', '&'), 'and', $text);
@@ -1455,12 +1459,12 @@ class Transleti_TRP_Batch_Translator {
         if ($result !== false) {
             $result = rtrim($result, '. ');
             if (!$this->is_same_text($text, $result) && mb_strlen($result) > 2) {
-                // Restore casing
-                if ($is_upper) {
-                    $result = mb_strtoupper($result, 'UTF-8');
-                } elseif ($is_title) {
-                    $result = mb_convert_case($result, MB_CASE_TITLE, 'UTF-8');
-                }
+                $result = Transleti_Retry_Casing::finish($result, $style, $fmt_map, $text);
+            } else {
+                $result = null;
+            }
+            // Casing and placeholders restored; null if unchanged or a placeholder was lost.
+            if ($result !== null) {
                 // Restore entities and shortcodes
                 $result = $this->restore_special_content($result, $sc_map);
                 transleti_log(sprintf(
@@ -1494,13 +1498,8 @@ class Transleti_TRP_Batch_Translator {
                         $lc = mb_strtolower(trim($part), 'UTF-8') . '.';
                         $r2 = $this->api->translate($lc, $source, $target);
                         if ($r2 !== false && !$this->is_same_text($part, $r2)) {
-                            $r2 = rtrim($r2, '. ');
-                            if ($is_upper) {
-                                $r2 = mb_strtoupper($r2, 'UTF-8');
-                            } elseif ($is_title) {
-                                $r2 = mb_convert_case($r2, MB_CASE_TITLE, 'UTF-8');
-                            }
-                            $translated_parts[] = $r2;
+                            // Casing only here; placeholders are restored once, below.
+                            $translated_parts[] = Transleti_Retry_Casing::finish(rtrim($r2, '. '), Transleti_Retry_Casing::part_style($style), array());
                             $any_different = true;
                         } else {
                             $translated_parts[] = $part;
@@ -1510,6 +1509,10 @@ class Transleti_TRP_Batch_Translator {
             }
             if ($any_different) {
                 $reassembled = trim(preg_replace('/\s{2,}/', ' ', implode('', $translated_parts)));
+                $reassembled = Transleti_Retry_Casing::finish($reassembled, Transleti_Retry_Casing::whole_style($style), $fmt_map, $text);
+                if ($reassembled === null) {
+                    return null; // A placeholder was lost: keep the source text.
+                }
                 // Restore entities and shortcodes
                 $reassembled = $this->restore_special_content($reassembled, $sc_map);
                 transleti_log(sprintf(

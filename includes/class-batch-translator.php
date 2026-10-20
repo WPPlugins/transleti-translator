@@ -1101,7 +1101,7 @@ class Transleti_Batch_Translator {
      */
     private function reject_foreign_originals( array $lang_keys, $languages ): int {
         $mt = Transleti_Core::get_instance()->get_component( 'machine_translator' );
-        if ( ! $mt || ! method_exists( $mt, 'detect' ) || ! $mt->is_available() ) {
+        if ( ! $mt || ! method_exists( $mt, 'detect' ) || ! $mt->can_detect() ) {
             return 0;
         }
         $src_iso = $this->source_iso();
@@ -3891,6 +3891,7 @@ class Transleti_Batch_Translator {
         // Delete all translation hashes for this language
         $hashes_deleted = (int) $wpdb->delete(
             $wpdb->postmeta,
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- admin action that resets one language; deletes by meta key on purpose.
             [ 'meta_key' => $meta_key ],
             [ '%s' ]
         );
@@ -3898,11 +3899,13 @@ class Transleti_Batch_Translator {
         // Clear stuck-translation timestamps and retry counters so the admin notice resets.
         $wpdb->delete(
             $wpdb->postmeta,
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- admin action that resets one language; deletes by meta key on purpose.
             [ 'meta_key' => '_transleti_blocked_since_' . $storage_key ],
             [ '%s' ]
         );
         $wpdb->delete(
             $wpdb->postmeta,
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- admin action that resets one language; deletes by meta key on purpose.
             [ 'meta_key' => '_transleti_blocked_attempts_' . $storage_key ],
             [ '%s' ]
         );

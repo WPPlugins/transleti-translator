@@ -232,9 +232,6 @@ class Transleti_Hide_Untranslated_Listings {
             $has_title = $this->composite_title_ready($post->post_title, $lang);
         }
 
-        // For front page, skip slug check (URL is just /es_es/, no translatable slug)
-        // For other pages, check slug translation
-        $has_slug = $is_front ? true : $this->has_slug_translation($post->post_name, $lang);
 
         // Fallback for description: post meta from any SEO plugin, then excerpt
         // Only check explicitly set descriptions (SEO meta or excerpt)
@@ -271,8 +268,9 @@ class Transleti_Hide_Untranslated_Listings {
             || !$this->string_is_tracked($description, $lang)
             || $this->has_translation($description, $lang);
 
-        // Check if content body has sufficient translations
-        $has_content = $this->has_content_translations($post, $lang);
+        // Body content: decided further down by language_content_ready(). The
+        // older per-segment heuristic is diagnostics only (see the log below).
+        $has_content = false;
 
         // GATE POLICY — SEO-first, everything else relaxed.
         //
@@ -303,12 +301,30 @@ class Transleti_Hide_Untranslated_Listings {
         }
 
         // Why a page is still held back (useful when a language looks "stuck").
-        transleti_log(sprintf(
-            '[Transleti-TRP-503] blocked lang=%s post=%d title=%s slug=%s desc=%s content=%s',
-            $lang, (int) $post->ID,
-            $has_title ? '1' : '0', $has_slug ? '1' : '0',
-            $has_description ? '1' : '0', $has_content ? '1' : '0'
-        ));
+        //
+        // The slug and body-content heuristics do not take part in the decision
+        // (see GATE POLICY above): they only describe the page in this log line,
+        // and transleti_log() writes nothing unless WP_DEBUG is on. They used to
+        // be computed up front on every request regardless, and the body one is
+        // expensive: an unindexed lookup per text segment, up to 30 per page,
+        // each reading the whole dictionary of the language. On a catalogue with
+        // 60k strings per language that was 0.1 to 4 seconds of database time on
+        // every uncached view of a translated page, for a value that was then
+        // thrown away. They now run only when the line is really written, and
+        // produce the same values it always showed.
+        if (defined('WP_DEBUG') && WP_DEBUG) {
+            // Front page: the URL is just /es_es/, there is no slug to translate.
+            $has_slug = $is_front ? true : $this->has_slug_translation($post->post_name, $lang);
+            if (!($has_title && $has_description)) {
+                $has_content = $this->has_content_translations($post, $lang);
+            }
+            transleti_log(sprintf(
+                '[Transleti-TRP-503] blocked lang=%s post=%d title=%s slug=%s desc=%s content=%s',
+                $lang, (int) $post->ID,
+                $has_title ? '1' : '0', $has_slug ? '1' : '0',
+                $has_description ? '1' : '0', $has_content ? '1' : '0'
+            ));
+        }
 
         // Show pending translation page
         $this->render_pending_page($post, $lang, $default);
@@ -996,33 +1012,42 @@ class Transleti_Hide_Untranslated_Listings {
             // Check if this segment (or a substantial part) exists as translated in the dictionary
             // Use LIKE with the first 50 chars to match segments that TRP may have split differently
             $search = mb_substr($seg, 0, 50);
-            $exists = $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM {$dict_table} d
-                 LEFT JOIN {$os_table} o ON d.original_id = o.id
-                 WHERE (d.original LIKE %s OR o.original LIKE %s)
-                 AND d.status = 2
-                 AND d.translated IS NOT NULL
-                 AND d.translated != %s
-                 LIMIT 1",
-                '%' . $wpdb->esc_like($search) . '%',
-                '%' . $wpdb->esc_like($search) . '%',
-                ''
-            ));
+
+            // Indexed shortcut first (see dictionary_starts_with()); the full
+            // lookup below only runs when it misses, so the answer is unchanged.
+            $exists = $this->dictionary_starts_with($dict_table, $search, 2) ? 1 : 0;
+            if (!$exists) {
+                $exists = $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM {$dict_table} d
+                     LEFT JOIN {$os_table} o ON d.original_id = o.id
+                     WHERE (d.original LIKE %s OR o.original LIKE %s)
+                     AND d.status = 2
+                     AND d.translated IS NOT NULL
+                     AND d.translated != %s
+                     LIMIT 1",
+                    '%' . $wpdb->esc_like($search) . '%',
+                    '%' . $wpdb->esc_like($search) . '%',
+                    ''
+                ));
+            }
 
             if ($exists > 0) {
                 $translated++;
             } elseif (!$has_pending) {
                 // Check if there's a pending (status=0) entry for this segment
                 // If so, translation is still in progress for this page
-                $pending = $wpdb->get_var($wpdb->prepare(
-                    "SELECT COUNT(*) FROM {$dict_table} d
-                     LEFT JOIN {$os_table} o ON d.original_id = o.id
-                     WHERE (d.original LIKE %s OR o.original LIKE %s)
-                     AND d.status = 0
-                     LIMIT 1",
-                    '%' . $wpdb->esc_like($search) . '%',
-                    '%' . $wpdb->esc_like($search) . '%'
-                ));
+                $pending = $this->dictionary_starts_with($dict_table, $search, 0) ? 1 : 0;
+                if (!$pending) {
+                    $pending = $wpdb->get_var($wpdb->prepare(
+                        "SELECT COUNT(*) FROM {$dict_table} d
+                         LEFT JOIN {$os_table} o ON d.original_id = o.id
+                         WHERE (d.original LIKE %s OR o.original LIKE %s)
+                         AND d.status = 0
+                         LIMIT 1",
+                        '%' . $wpdb->esc_like($search) . '%',
+                        '%' . $wpdb->esc_like($search) . '%'
+                    ));
+                }
                 if ($pending > 0) {
                     $has_pending = true;
                 }
@@ -1038,6 +1063,53 @@ class Transleti_Hide_Untranslated_Listings {
         // Require at least 85% of sampled segments to be translated
         $ratio = $translated / $total;
         return ($ratio >= 0.85);
+    }
+
+    /**
+     * Indexed shortcut for the content-segment lookups.
+     *
+     * Those lookups ask whether a piece of text appears ANYWHERE inside a
+     * dictionary original (LIKE '%text%', across a join). No index can serve
+     * that, so every call reads the whole dictionary of the language: about
+     * 60k rows and ~120 ms on a mid-sized catalogue, repeated for up to 15
+     * segments on every uncached view of a translated page, and growing with
+     * each page added to the site.
+     *
+     * Most of the time the segment is simply the beginning of a string that
+     * TranslatePress stored, and "starts with" CAN use the index on `original`
+     * (well under a millisecond). A row that starts with the text also contains
+     * it, so a hit here is always a hit for the full lookup. On a miss the
+     * caller still runs the full lookup, which keeps the outcome identical.
+     *
+     * @param string $dict_table Dictionary table name.
+     * @param string $search     Text to look for (not escaped).
+     * @param int    $status     2 = translated row, 0 = pending row.
+     * @return bool
+     */
+    private function dictionary_starts_with($dict_table, $search, $status) {
+        global $wpdb;
+
+        $like = $wpdb->esc_like($search) . '%';
+
+        if (2 === (int) $status) {
+            return (bool) $wpdb->get_var($wpdb->prepare(
+                "SELECT 1 FROM {$dict_table} d
+                 WHERE d.original LIKE %s
+                 AND d.status = 2
+                 AND d.translated IS NOT NULL
+                 AND d.translated != %s
+                 LIMIT 1",
+                $like, ''
+            ));
+        }
+
+        return (bool) $wpdb->get_var($wpdb->prepare(
+            "SELECT 1 FROM {$dict_table} d
+             WHERE d.original LIKE %s
+             AND d.status = 0
+             LIMIT 1",
+            $like
+        ));
     }
 
     /**
@@ -1059,16 +1131,32 @@ class Transleti_Hide_Untranslated_Listings {
 
             // Check if translation exists with status=2 (approved)
             // Translation can be same as original (proper names, brand names, etc.)
+            // Same idea as dictionary_starts_with(): the dictionary row normally
+            // carries the original text itself, and an exact match on it can use
+            // the index. The joined lookup (which also accepts a match through
+            // trp_original_strings and cannot use an index because of the OR
+            // across two tables) only runs when this one misses.
             $exists = $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM {$dict_table} d
-                 LEFT JOIN {$os_table} o ON d.original_id = o.id
-                 WHERE (d.original = %s OR o.original = %s)
+                "SELECT 1 FROM {$dict_table} d
+                 WHERE d.original = %s
                  AND d.status = 2
                  AND d.translated IS NOT NULL
                  AND d.translated != %s
                  LIMIT 1",
-                $text, $text, ''
+                $text, ''
             ));
+            if (!$exists) {
+                $exists = $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM {$dict_table} d
+                     LEFT JOIN {$os_table} o ON d.original_id = o.id
+                     WHERE (d.original = %s OR o.original = %s)
+                     AND d.status = 2
+                     AND d.translated IS NOT NULL
+                     AND d.translated != %s
+                     LIMIT 1",
+                    $text, $text, ''
+                ));
+            }
 
             if ($exists > 0) {
                 return true;

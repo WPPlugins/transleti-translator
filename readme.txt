@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.52
+Stable tag: 1.9.53
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,6 +167,11 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.53 =
+* Fix: **a translation could break the name placeholder and change the capital letters.** When the translation service returned a sentence unchanged, the plugin tried again and then treated the sentence as a title: every word got a capital, and the placeholder that inserts a name (`%1$s`) became `%1$S`, which WordPress no longer replaces — so page descriptions showed "%1$S" instead of the name. Title capitals are now kept for real titles only, placeholders stay exactly as written, sentences keep their normal capitals and proper names keep theirs.
+* Fix: **licence and registration numbers could be altered.** A code such as a tourist licence number comes back from the translation service unchanged — which is correct — but the plugin took that as a failure and retried it, and the retry dropped digits and added spaces. Codes are now recognised and left as they are.
+* Fix: **sites without an active API key kept calling the translation service on every scheduled run.** The language check that runs before translating did not look at the licence, so a site with no key — or an expired one — asked the service to identify the language of its text on every run, was refused each time and started over on the next run. It now follows the same licence check as translation.
+* Improvement: **translated pages load faster on sites running TranslatePress.** Before serving a page in another language, the plugin looked up each piece of its text in that language's dictionary to describe the page in the debug log — even with the log switched off, and with searches that read the whole dictionary every time. On a catalogue with 60,000 strings per language that added about 0.3 seconds to every uncached page. The description is now only worked out when the log is really written, and the remaining lookups use the dictionary index first. Pages are served or held exactly as before.
 = 1.9.52 =
 * Improvement: **new pages are translated first.** The crawler that collects the text of each page walked one long queue in a fixed order, mixing pages that had never been translated with the weekly refresh of pages that were already live. On a large site a page published today — or the home page of a language just added — could wait behind thousands of refreshes, showing the "translation in progress" page for days. Each run now spends its time on pages never translated first, and only what is left on refreshes. The home page and regular pages go first, so a newly added language is usable within minutes.
 * Improvement: **no time wasted on pages that only redirect.** WooCommerce products attached to another item — for example the checkout product a listing plugin creates for each listing — redirect to that item, so crawling them only rendered the same page again. On a listings site this was half of all crawling. They are now skipped; the `transleti_skip_crawl_post` filter lets you skip other content.
@@ -193,6 +198,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.53 =
+Recommended for everyone: fixes translations that showed "%1$S" instead of a name and licence numbers altered by translation; translated pages load faster on TranslatePress sites.
 
 = 1.9.52 =
 Recommended for large TranslatePress sites and for anyone adding a language: never-translated pages are now crawled before the weekly refresh, so new pages and new languages appear in hours instead of days.

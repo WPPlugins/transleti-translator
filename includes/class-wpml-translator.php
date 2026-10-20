@@ -3025,8 +3025,10 @@ class Transleti_WPML_Translator {
         foreach ($translated as $i => $val) {
             if ($this->is_same_text($texts[$i], $val)) {
                 // Only retry phrases with 3+ words (skip technical terms like "Link Building")
-                // Also skip Latin placeholder text (lorem ipsum) — not real content
+                // Also skip Latin placeholder text (lorem ipsum) — not real content —
+                // and codes such as registration numbers: unchanged is correct for those.
                 if (str_word_count($texts[$i]) >= 3
+                    && !Transleti_Retry_Casing::is_code_like($texts[$i])
                     && !preg_match('/\b(lorem|ipsum|mollis|vivamus|senectus|pretium|primis|habitasse|ultricies|tortor|fusce|morbi|volutpat|risus|curae|malesuada|lacus|convallis|eleifend|facilisi|blandit|cursus|gravida|sociis|dapibus|feugiat|suscipit|taciti|sagittis|euismod|aptent|nullam|netus)\b/i', $texts[$i])) {
                     $retry = $this->retry_untranslated_segment($texts[$i], $source, $target);
                     if ($retry !== null) {
@@ -3145,10 +3147,11 @@ class Transleti_WPML_Translator {
     }
 
     private function retry_untranslated_segment($text, $source, $target) {
-        // Detect casing style for restoration later
-        $is_upper = (mb_strtoupper($text, 'UTF-8') === $text);
-        $is_title = (!$is_upper && preg_match('/^[A-Z\p{Lu}]/u', $text)
-                     && preg_match_all('/\b[A-Z\p{Lu}]/u', $text) >= 2);
+        // Casing style of the source as written (see Transleti_Retry_Casing::detect for
+        // why the old "two capitals anywhere" rule title-cased plain sentences), then
+        // shield format placeholders (%1$s...) from the lowercasing and casing restore.
+        $style = Transleti_Retry_Casing::detect($text);
+        list($text, $fmt_map) = Transleti_Retry_Casing::protect($text);
 
         // --- Strategy 1: Normalize & contextualize ---
         $normalized = str_replace(array('&amp;', '&'), 'and', $text);
@@ -3157,12 +3160,12 @@ class Transleti_WPML_Translator {
         if ($result !== false) {
             $result = rtrim($result, '. ');
             if (!$this->is_same_text($text, $result) && mb_strlen($result) > 2) {
-                // Restore casing
-                if ($is_upper) {
-                    $result = mb_strtoupper($result, 'UTF-8');
-                } elseif ($is_title) {
-                    $result = mb_convert_case($result, MB_CASE_TITLE, 'UTF-8');
-                }
+                $result = Transleti_Retry_Casing::finish($result, $style, $fmt_map, $text);
+            } else {
+                $result = null;
+            }
+            // Casing and placeholders restored; null if unchanged or a placeholder was lost.
+            if ($result !== null) {
                 transleti_log(sprintf(
                     '[Transleti-WPML] Retry success (normalize): "%s" -> "%s"',
                     mb_substr($text, 0, 60), mb_substr($result, 0, 60)
@@ -3194,13 +3197,8 @@ class Transleti_WPML_Translator {
                         $lc = mb_strtolower(trim($part), 'UTF-8') . '.';
                         $r2 = $this->api->translate($lc, $source, $target);
                         if ($r2 !== false && !$this->is_same_text($part, $r2)) {
-                            $r2 = rtrim($r2, '. ');
-                            if ($is_upper) {
-                                $r2 = mb_strtoupper($r2, 'UTF-8');
-                            } elseif ($is_title) {
-                                $r2 = mb_convert_case($r2, MB_CASE_TITLE, 'UTF-8');
-                            }
-                            $translated_parts[] = $r2;
+                            // Casing only here; placeholders are restored once, below.
+                            $translated_parts[] = Transleti_Retry_Casing::finish(rtrim($r2, '. '), Transleti_Retry_Casing::part_style($style), array());
                             $any_different = true;
                         } else {
                             $translated_parts[] = $part;
@@ -3210,6 +3208,10 @@ class Transleti_WPML_Translator {
             }
             if ($any_different) {
                 $reassembled = trim(preg_replace('/\s{2,}/', ' ', implode('', $translated_parts)));
+                $reassembled = Transleti_Retry_Casing::finish($reassembled, Transleti_Retry_Casing::whole_style($style), $fmt_map, $text);
+                if ($reassembled === null) {
+                    return null; // A placeholder was lost: keep the source text.
+                }
                 transleti_log(sprintf(
                     '[Transleti-WPML] Retry success (split): "%s" -> "%s"',
                     mb_substr($text, 0, 60), mb_substr($reassembled, 0, 60)

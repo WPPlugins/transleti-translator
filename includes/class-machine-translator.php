@@ -27,6 +27,16 @@ class Transleti_Machine_Translator {
     }
 
     /**
+     * Whether /detect may be called: same licence gate as translate(). Without
+     * it a site with no (or an expired) API key sent every detect call to the
+     * proxy, got a 401 each time and, since failures are not cached, repeated
+     * the whole batch on every cron run.
+     */
+    public function can_detect(): bool {
+        return $this->is_available() && $this->api_key_ok();
+    }
+
+    /**
      * Lazy-construct the gateway client. Kept lazy so the constructor doesn't
      * wake up during cache warmups that never reach a translate call.
      */
@@ -504,7 +514,7 @@ class Transleti_Machine_Translator {
      * @return array{lang:string,conf:float}|null Null on transport error.
      */
     public function detect( string $text ): ?array {
-        if ( ! $this->is_available() || trim( $text ) === '' ) {
+        if ( ! $this->is_available() || trim( $text ) === '' || $this->api()->get_api_key() === '' ) {
             return null;
         }
         $url = rtrim( $this->settings['libretranslate_url'], '/' ) . '/detect';

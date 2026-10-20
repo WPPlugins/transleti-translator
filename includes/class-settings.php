@@ -1032,6 +1032,7 @@ class Transleti_Settings {
                 'post_status'      => 'publish',
                 'numberposts'      => -1,
                 'fields'           => 'ids',
+                // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- every language is needed: WPML/Polylang must not filter this query to the current one.
                 'suppress_filters' => true,
             ] );
 
@@ -1230,6 +1231,7 @@ class Transleti_Settings {
             'post_status'      => 'publish',
             'numberposts'      => -1,
             'fields'           => 'ids',
+            // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- every language is needed: WPML/Polylang must not filter this query to the current one.
             'suppress_filters' => true,
         ] );
         $sources = [];

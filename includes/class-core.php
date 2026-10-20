@@ -882,8 +882,11 @@ class Transleti_Core {
             'post_status'      => 'any',
             'numberposts'      => 1,
             'fields'           => 'ids',
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Contact Form 7 keeps the form hash only in this meta; one lookup per form, cached above.
             'meta_key'         => '_hash',
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Contact Form 7 keeps the form hash only in this meta; one lookup per form, cached above.
             'meta_value'       => $raw,
+            // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- the form must be found whatever language it is assigned to.
             'suppress_filters' => true,
             'no_found_rows'    => true,
         ] );

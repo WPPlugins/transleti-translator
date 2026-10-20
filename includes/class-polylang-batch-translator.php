@@ -218,7 +218,9 @@ class Transleti_Polylang_Batch_Translator {
             'numberposts'      => $limit * 3,
             'fields'           => 'ids',
             'lang'             => pll_default_language(),
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- single lookup by an internal meta key, run in the background, not on page views.
             'meta_key'         => '_transleti_pll_stale',
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- single lookup by an internal meta key, run in the background, not on page views.
             'meta_value'       => '1',
             'suppress_filters' => false,
         ] );
