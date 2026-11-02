@@ -38,8 +38,16 @@ class Transleti_TRP_Batch_Translator {
     /** Max seconds for crawl phase */
     const CRAWL_TIME_BUDGET = 60;
 
-    /** Recrawl interval in seconds (7 days) */
-    const CRAWL_INTERVAL = 604800;
+    /**
+     * Safety-net recrawl interval in seconds (60 days).
+     *
+     * A page is recrawled as soon as it CHANGES (post_modified after its last
+     * crawl). This interval only catches changes that do not touch the post
+     * (theme, menus, widgets). It used to be 7 days for every page: a site with
+     * 9,000 URLs in 17 languages needed ~1,500 crawls an hour just to keep up,
+     * crawled non-stop and was always behind.
+     */
+        const CRAWL_INTERVAL = 5184000;
 
     /** Max characters before chunking long text */
     const CHUNK_MAX_CHARS = 4000;
@@ -86,17 +94,52 @@ class Transleti_TRP_Batch_Translator {
         if (defined('DOING_CRON') && DOING_CRON) {
             return;
         }
+        if (!self::may_wake_batch()) {
+            return;
+        }
         $last_run = get_option('transleti_last_run', array());
         $last_time = isset($last_run['time']) ? strtotime($last_run['time']) : 0;
         if ($last_time > 0 && (time() - $last_time) > 300) {
+            // At most one wake-up every 5 minutes, never one per visit: on a
+            // busy site every page view was firing its own wp-cron request.
+            if (get_transient('transleti_trp_wake')) {
+                return;
+            }
+            set_transient('transleti_trp_wake', 1, 300);
             $this->spawn_next_run();
         }
+    }
+
+    /**
+     * Is it worth waking the batch with an extra wp-cron request?
+     *
+     * Not when the site runs WP-Cron from a system cron (DISABLE_WP_CRON): that
+     * cron already runs it every minute. Not when the API rejected the last run
+     * (expired licence, invalid key): the batch would return at once and the
+     * wake-up would repeat on every visit — on one site, dozens of wp-cron
+     * requests a minute, one stuck for 33 minutes. The scheduled event still
+     * runs normally, and the first run after the licence is fixed clears the
+     * error and the wake-up comes back on its own.
+     *
+     * @return bool
+     */
+    public static function may_wake_batch() {
+        if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
+            return false;
+        }
+        if (get_option('transleti_api_last_error')) {
+            return false;
+        }
+        return true;
     }
 
     /**
      * Spawn a non-blocking request to wp-cron.php to trigger the next batch run.
      */
     private function spawn_next_run() {
+        if (!self::may_wake_batch()) {
+            return;
+        }
         $cron_url = site_url('/wp-cron.php?doing_wp_cron=' . time());
         wp_remote_post($cron_url, array(
             'timeout'   => 0.01,
@@ -705,20 +748,20 @@ class Transleti_TRP_Batch_Translator {
     }
 
     /**
-     * Ensure published post/page slugs exist in trp_slug_originals.
-     *
-     * TranslatePress only discovers slugs during page visits (via the SEO Pack
-     * addon hooks). This method pre-populates the table from the database so
-     * the batch translator can translate slugs without requiring page visits.
-     */
-    /**
      * Can TranslatePress actually SERVE translated slugs?
      *
      * Slug translation belongs to TranslatePress's SEO Pack add-on: it owns the
-     * `trp_slug_translation` table and the routing that resolves an incoming
-     * translated slug back to the original post. Translating slugs without it
-     * produces menu links that 404. Cached per request; re-checked on each run,
-     * so enabling the add-on turns slug translation back on automatically.
+     * slug tables and the routing that resolves an incoming translated slug back
+     * to the original post. Translating slugs without it produces menu links
+     * that 404. Cached per request; re-checked on each run, so enabling the
+     * add-on turns slug translation back on automatically.
+     *
+     * The tables are `trp_slug_originals` + `trp_slug_translations` (plural).
+     * TranslatePress renamed them from the singular names, and checking for the
+     * old `trp_slug_translation` silently switched slug translation off on every
+     * site with the current add-on. The table alone is not enough either: it
+     * stays behind when the add-on is deactivated, so the add-on's query class
+     * must be loaded too.
      *
      * @return bool
      */
@@ -729,8 +772,9 @@ class Transleti_TRP_Batch_Translator {
         }
 
         global $wpdb;
-        $table     = $wpdb->prefix . 'trp_slug_translation';
-        $available = ( $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table );
+        $table     = $wpdb->prefix . 'trp_slug_translations';
+        $available = class_exists('TRP_Slug_Query')
+            && ( $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table );
 
         if (!$available) {
             transleti_log('[Transleti-TRP] Slug translation skipped: TranslatePress SEO Pack (slug translation) is not active.');
@@ -739,6 +783,35 @@ class Transleti_TRP_Batch_Translator {
         return $available;
     }
 
+    /**
+     * SQL condition that leaves system slugs out of slug translation.
+     *
+     * TranslatePress also records path pieces it sees in links (wp-admin,
+     * post.php, wp-cron.php, sitemap.xml...). Translating them rewrites links
+     * to admin screens and files that only exist under their real name.
+     *
+     * @param string $column Column holding the original slug.
+     * @return array{0:string,1:array} SQL fragment starting with " AND " and its values.
+     */
+    public static function system_slug_exclusion($column) {
+        global $wpdb;
+        $sql = " AND {$column} NOT LIKE %s AND {$column} NOT LIKE %s AND {$column} NOT IN (%s, %s, %s)";
+        return array($sql, array(
+            '%' . $wpdb->esc_like('.') . '%',
+            $wpdb->esc_like('wp-') . '%',
+            'feed',
+            'xmlrpc',
+            'authenticate',
+        ));
+    }
+
+    /**
+     * Ensure published post/page and public term slugs exist in trp_slug_originals.
+     *
+     * TranslatePress only discovers slugs during page visits (via the SEO Pack
+     * addon hooks). This method pre-populates the table from the database so
+     * the batch translator can translate slugs without requiring page visits.
+     */
     private function ensure_slug_originals($wpdb) {
         $slug_table = $wpdb->prefix . 'trp_slug_originals';
         if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $slug_table))) {
@@ -771,30 +844,29 @@ class Transleti_TRP_Batch_Translator {
             ));
         }
 
-        // Also add public taxonomy term slugs
-        $taxonomies = get_taxonomies(array('public' => true), 'names');
-        foreach ($taxonomies as $tax) {
-            $terms = get_terms(array(
-                'taxonomy'   => $tax,
-                'hide_empty' => false,
-                'fields'     => 'slugs',
-                'number'     => 200,
-            ));
-            if (is_wp_error($terms) || empty($terms)) continue;
+        // Also add public taxonomy term slugs. Anti-join, like the posts above:
+        // get_terms(number=200) returned the SAME first 200 terms every run, so
+        // a taxonomy with more terms than that never got the rest registered.
+        $taxonomies = array_values(get_taxonomies(array('public' => true), 'names'));
+        if (empty($taxonomies)) return;
+        $tax_placeholders = implode(',', array_fill(0, count($taxonomies), '%s'));
+        // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+        $terms = $wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT t.slug FROM {$wpdb->terms} t
+             JOIN {$wpdb->term_taxonomy} tt ON tt.term_id = t.term_id
+             LEFT JOIN {$slug_table} s ON s.original = t.slug
+             WHERE tt.taxonomy IN ($tax_placeholders)
+               AND t.slug != ''
+               AND s.id IS NULL
+             LIMIT 200",
+            $taxonomies
+        ));
 
-            foreach ($terms as $slug) {
-                if (empty($slug)) continue;
-                $exists = $wpdb->get_var($wpdb->prepare(
-                    "SELECT id FROM {$slug_table} WHERE original = %s LIMIT 1",
-                    $slug
-                ));
-                if (!$exists) {
-                    $wpdb->insert($slug_table, array(
-                        'original' => $slug,
-                        'type'     => 'term',
-                    ));
-                }
-            }
+        foreach ($terms as $slug) {
+            $wpdb->insert($slug_table, array(
+                'original' => $slug,
+                'type'     => 'term',
+            ));
         }
     }
 
@@ -807,13 +879,14 @@ class Transleti_TRP_Batch_Translator {
 
         $pending = array();
         $total_pending = 0;
+        list($skip_sql, $skip_args) = self::system_slug_exclusion('s.original');
         foreach ($langs as $lang) {
             if ($lang === $default) continue;
             $cnt = (int) $wpdb->get_var($wpdb->prepare(
                 "SELECT COUNT(*) FROM {$wpdb->prefix}trp_slug_originals s
                  LEFT JOIN {$wpdb->prefix}trp_slug_translations t ON (t.original_id = s.id AND t.language = %s)
-                 WHERE t.id IS NULL",
-                $lang
+                 WHERE t.id IS NULL{$skip_sql}",
+                array_merge(array($lang), $skip_args)
             ));
             $pending[$lang] = $cnt;
             $total_pending += $cnt;
@@ -841,8 +914,8 @@ class Transleti_TRP_Batch_Translator {
             $slugs = $wpdb->get_results($wpdb->prepare(
                 "SELECT s.id AS original_id, s.original FROM {$wpdb->prefix}trp_slug_originals s
                  LEFT JOIN {$wpdb->prefix}trp_slug_translations t ON (t.original_id = s.id AND t.language = %s)
-                 WHERE t.id IS NULL LIMIT %d",
-                $lang, $num
+                 WHERE t.id IS NULL{$skip_sql} LIMIT %d",
+                array_merge(array($lang), $skip_args, array($num))
             ), ARRAY_A);
             if (empty($slugs)) continue;
 
@@ -1117,6 +1190,16 @@ class Transleti_TRP_Batch_Translator {
         if ($urls === false) {
             $urls = $this->get_crawlable_urls();
             set_transient('transleti_trp_crawl_urls', $urls, 3600);
+            // Each time the list is rebuilt, forget pages and languages that no
+            // longer exist: the state only ever grew (246,517 keys on one site).
+            if (!empty($urls)) {
+                $crawl_state = self::prune_crawl_state($crawl_state, $urls, $target_langs);
+                update_option('transleti_trp_crawl_state', $crawl_state, false);
+                $fails = get_option('transleti_trp_crawl_fails', array());
+                if (is_array($fails) && $fails) {
+                    update_option('transleti_trp_crawl_fails', self::prune_crawl_state($fails, $urls, $target_langs), false);
+                }
+            }
         }
         if (empty($urls)) return;
 
@@ -1169,6 +1252,9 @@ class Transleti_TRP_Batch_Translator {
                 'timeout'     => max(5, (int) apply_filters('transleti_crawl_timeout', 30)),
                 'sslverify'   => false,
                 'user-agent'  => 'TRP-Crawler/1.0 (internal string discovery)',
+                // The gates let the crawler through by this header, not by IP:
+                // behind a proxy or CDN the request comes back with a public IP.
+                'headers'     => Transleti_Crawl_Auth::headers(),
                 'blocking'    => true,
             ));
 
@@ -1235,12 +1321,16 @@ class Transleti_TRP_Batch_Translator {
 
         $phases = array(
             // Never crawled (or the language must be rediscovered).
-            function ($lang, $key) use ($state, $force) {
+            function ($lang, $key, $page) use ($state, $force) {
                 return !empty($force[$lang]) || !isset($state[$key]);
             },
-            // Crawled, but due for a refresh.
-            function ($lang, $key) use ($state, $force, $now, $interval) {
-                return empty($force[$lang]) && isset($state[$key]) && ($now - $state[$key]) > $interval;
+            // Crawled, but changed since (or past the safety-net interval).
+            function ($lang, $key, $page) use ($state, $force, $now, $interval) {
+                if (!empty($force[$lang]) || !isset($state[$key])) {
+                    return false;
+                }
+                $modified = isset($page['modified']) ? (int) $page['modified'] : 0;
+                return $modified > (int) $state[$key] || ($now - $state[$key]) > $interval;
             },
         );
 
@@ -1253,7 +1343,7 @@ class Transleti_TRP_Batch_Translator {
                 foreach ($urls as $page) {
                     if ($got >= $per_lang) break;
                     $key = $lang . '|' . $page['id'];
-                    if (isset($taken[$key]) || !$wanted($lang, $key)) continue;
+                    if (isset($taken[$key]) || !$wanted($lang, $key, $page)) continue;
                     $queue[] = array($lang, $page);
                     $taken[$key] = true;
                     $got++;
@@ -1266,8 +1356,31 @@ class Transleti_TRP_Batch_Translator {
     }
 
     /**
-     * Get all crawlable URLs (published posts + public taxonomy terms).
+     * Keep only the crawl-state keys ("lang|page_id") of pages that still exist,
+     * in languages that are still configured. Pure function: no I/O.
+     *
+     * @param array $state Crawl state or fail counters keyed by "lang|page_id".
+     * @param array $urls  Current crawlable URL list (items with 'id').
+     * @param array $langs Current target languages.
+     * @return array
      */
+    public static function prune_crawl_state(array $state, array $urls, array $langs) {
+        $ids = array();
+        foreach ($urls as $page) {
+            if (isset($page['id'])) {
+                $ids[$page['id']] = true;
+            }
+        }
+        $langs = array_flip($langs);
+        foreach ($state as $key => $value) {
+            $parts = explode('|', (string) $key, 2);
+            if (count($parts) !== 2 || !isset($langs[$parts[0]]) || !isset($ids[$parts[1]])) {
+                unset($state[$key]);
+            }
+        }
+        return $state;
+    }
+
     /**
      * Drop the cached crawlable-URL list so the next cron run rebuilds it and
      * picks up newly published pages/terms immediately.
@@ -1297,6 +1410,20 @@ class Transleti_TRP_Batch_Translator {
             'fields'         => 'ids',
         ));
 
+        // Last change of each post, in one query, so plan_crawl() can recrawl a
+        // page as soon as it changes instead of on a blind timer.
+        $modified = array();
+        if (!empty($posts)) {
+            global $wpdb;
+            foreach (array_chunk($posts, 1000) as $chunk) {
+                $in = implode(',', array_map('intval', $chunk));
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- integer IDs only.
+                foreach ($wpdb->get_results("SELECT ID, post_modified_gmt FROM {$wpdb->posts} WHERE ID IN ($in)") as $row) {
+                    $modified[(int) $row->ID] = (int) strtotime($row->post_modified_gmt . ' UTC');
+                }
+            }
+        }
+
         $front = (int) get_option('page_on_front');
         $first = array();
         foreach ($posts as $pid) {
@@ -1309,7 +1436,7 @@ class Transleti_TRP_Batch_Translator {
             $permalink = get_permalink($pid);
             if (!$permalink) continue;
             $permalink = str_replace('http://', 'https://', $permalink);
-            $item = array('id' => 'post_' . $pid, 'url' => $permalink);
+            $item = array('id' => 'post_' . $pid, 'url' => $permalink, 'modified' => isset($modified[$pid]) ? $modified[$pid] : 0);
 
             // Home page and regular pages first: they are what a visitor of a
             // newly added language lands on.

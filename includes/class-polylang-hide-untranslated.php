@@ -49,6 +49,9 @@ class Transleti_Polylang_Hide_Untranslated {
         if ( isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'] ) {
             return;
         }
+        if ( Transleti_Crawl_Auth::is_crawler() ) {
+            return;
+        }
         // Our own crawler and health checks come from the box itself.
         $remote = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
         $server = isset( $_SERVER['SERVER_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['SERVER_ADDR'] ) ) : '';

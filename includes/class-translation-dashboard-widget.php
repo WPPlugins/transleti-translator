@@ -84,9 +84,21 @@ class Transleti_Translation_Dashboard_Widget {
             $slug_total = 0;
             $slug_done = 0;
             if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $slug_orig_table))) {
-                $slug_total = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$slug_orig_table}");
+                // System slugs (wp-admin, post.php...) are never translated on
+                // purpose, so they are left out of both counts: otherwise the bar
+                // could never reach 100%.
+                list($skip_sql, $skip_args) = class_exists('Transleti_TRP_Batch_Translator')
+                    ? Transleti_TRP_Batch_Translator::system_slug_exclusion('s.original')
+                    : array('', array());
+                $slug_total = (int) ( $skip_args
+                    ? $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$slug_orig_table} s WHERE 1=1{$skip_sql}", $skip_args))
+                    : $wpdb->get_var("SELECT COUNT(*) FROM {$slug_orig_table} s") );
                 if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $slug_trans_table))) {
-                    $slug_done = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$slug_trans_table} WHERE language=%s AND status IN (1,2) AND translated IS NOT NULL AND translated != %s", $lang, ''));
+                    $slug_done = (int) $wpdb->get_var($wpdb->prepare(
+                        "SELECT COUNT(*) FROM {$slug_trans_table} t JOIN {$slug_orig_table} s ON s.id = t.original_id
+                         WHERE t.language=%s AND t.status IN (1,2) AND t.translated IS NOT NULL AND t.translated != %s{$skip_sql}",
+                        array_merge(array($lang, ''), $skip_args)
+                    ));
                 }
             }
 

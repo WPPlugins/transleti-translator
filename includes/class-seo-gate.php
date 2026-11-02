@@ -463,6 +463,9 @@ class Transleti_Seo_Gate {
         if ( isset( $_SERVER['HTTP_USER_AGENT'] ) && strpos( sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ), 'Transleti-Batch' ) !== false ) {
             return true;
         }
+        if ( Transleti_Crawl_Auth::is_crawler() ) {
+            return true;
+        }
         $remote_ip = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
         $server_ip = isset( $_SERVER['SERVER_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['SERVER_ADDR'] ) ) : '';
         if ( in_array( $remote_ip, [ '127.0.0.1', '::1', $server_ip ], true ) ) {

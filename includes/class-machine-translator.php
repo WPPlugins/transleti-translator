@@ -12,6 +12,16 @@ class Transleti_Machine_Translator {
     private array $settings;
     private ?Transleti_Api_Client $api_client = null;
     private const MAX_BATCH_SIZE  = 10;
+
+    /**
+     * Requests to the engine in flight at once. The API gateway allows 8 per key
+     * and answers "503 Server busy" beyond that: sending every chunk at once got
+     * more 503s than translations, all of them wasted round trips.
+     */
+    const MAX_PARALLEL = 6;
+
+    /** Seconds after which no new wave is started (the batch tick allows 120). */
+    const WAVE_TIME_BUDGET = 90;
     private const MAX_CHAR_LENGTH = 4000;
 
     public function __construct( array $settings ) {
@@ -415,10 +425,7 @@ class Transleti_Machine_Translator {
         // (120s in run_batch()) so a single hanging LT call can't blow the
         // whole batch tick. 30s is enough for a healthy LT response, short
         // enough that even 3 sequential slow calls fit inside one cron tick.
-        $responses = \WpOrg\Requests\Requests::request_multiple(
-            $http_requests,
-            [ 'timeout' => 30 ]
-        );
+        $responses = self::send_in_waves( $http_requests );
 
         // Collect + post-process.
         $results = [];
@@ -1427,5 +1434,53 @@ class Transleti_Machine_Translator {
             usort( $words, fn( $a, $b ) => strlen( $b ) - strlen( $a ) );
         }
         return $words;
+    }
+
+    /**
+     * Send the engine requests in waves of MAX_PARALLEL, retrying the ones the
+     * gateway rejected as busy (503) up to twice, after 1 s and 2 s.
+     *
+     * Keys are preserved. A request that never got an answer (time budget used
+     * up, or still busy after the retries) is simply absent from the result: the
+     * caller already treats that as a transient failure and retries the strings
+     * on a later run, without counting them as rejected.
+     *
+     * @param array         $requests Requests::request_multiple() input.
+     * @param callable|null $sender   Sends one wave; tests pass a fake.
+     * @return array Responses keyed like $requests.
+     */
+    public static function send_in_waves( array $requests, $sender = null ) {
+        if ( null === $sender ) {
+            $sender = function ( array $wave ) {
+                return \WpOrg\Requests\Requests::request_multiple( $wave, [ 'timeout' => 30 ] );
+            };
+        }
+        $max       = max( 1, (int) apply_filters( 'transleti_max_parallel_requests', self::MAX_PARALLEL ) );
+        $start     = microtime( true );
+        $responses = [];
+        $pending   = $requests;
+
+        for ( $attempt = 0; $attempt < 3 && $pending; $attempt++ ) {
+            if ( $attempt > 0 ) {
+                sleep( $attempt );
+            }
+            $busy = [];
+            foreach ( array_chunk( $pending, $max, true ) as $wave ) {
+                if ( ( microtime( true ) - $start ) > self::WAVE_TIME_BUDGET ) {
+                    break 2;
+                }
+                foreach ( call_user_func( $sender, $wave ) as $key => $response ) {
+                    if ( ! ( $response instanceof \WpOrg\Requests\Exception )
+                        && isset( $response->status_code ) && 503 === (int) $response->status_code ) {
+                        $busy[ $key ] = $wave[ $key ];
+                        continue;
+                    }
+                    $responses[ $key ] = $response;
+                }
+            }
+            $pending = $busy;
+        }
+
+        return $responses;
     }
 }

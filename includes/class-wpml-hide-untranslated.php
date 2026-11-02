@@ -67,6 +67,8 @@ class Transleti_WPML_Hide_Untranslated {
         // that should not trigger the 503 untranslated page
         if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') return;
 
+        if (Transleti_Crawl_Auth::is_crawler()) return;
+
         // Allow internal requests from localhost (cron pings, health checks)
         $remote_ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         if (in_array($remote_ip, array('127.0.0.1', '::1', isset($_SERVER['SERVER_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['SERVER_ADDR'])) : ''), true)) return;

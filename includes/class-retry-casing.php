@@ -29,29 +29,37 @@ final class Transleti_Retry_Casing {
     const TOKEN = 'RCPH';
 
     /**
+     * A code token: uppercase letters, digits and / . _ - mixing letters AND digits,
+     * eight characters or more, starting and ending with a letter or digit
+     * ("VUT/AL/143084", "HUTB-012345", "LU-P-5202").
+     */
+    const CODE_TOKEN = '/(?<![\p{L}\p{N}])(?=[\p{Lu}\p{N}\/._-]*\p{N})(?=[\p{Lu}\p{N}\/._-]*\p{Lu})[\p{Lu}\p{N}][\p{Lu}\p{N}\/._-]{6,}[\p{Lu}\p{N}](?![\p{L}\p{N}])/u';
+
+    /**
      * Does the segment look like a code (registration number, reference, SKU) rather
      * than words? The engine is right to leave these alone, so they are not retried.
      *
-     * Either it has digits and no lowercase letter at all, or it contains a long run
-     * of uppercase letters, digits and separators mixing both letters and digits.
+     * Either it has digits and no lowercase letter at all, or it is a code token with
+     * at most a short label ("Licence: HUTB-012345"). A sentence or an address that
+     * merely CONTAINS a code ("Rúa do Porto 5, LU-P-5202, Ribadeo, Spain") is text: it
+     * is retried, with the code shielded by protect() so the engine cannot touch it.
+     *
+     * HTML entities are decoded first: "&#039;" counted as digits, so an all-caps name
+     * with an apostrophe ("VILLA D&#039;ORO") passed for a code.
      */
     public static function is_code_like( string $text ): bool {
-        $text = trim( $text );
+        $text = trim( html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
         if ( '' === $text ) {
             return false;
         }
         if ( preg_match( '/\d/', $text ) && ! preg_match( '/\p{Ll}/u', $text ) ) {
             return true;
         }
-        foreach ( preg_split( '/\s+/u', $text ) as $token ) {
-            if ( mb_strlen( $token ) >= 8
-                && preg_match( '/\d/', $token )
-                && preg_match( '/\p{Lu}/u', $token )
-                && ! preg_match( '/\p{Ll}/u', $token ) ) {
-                return true;
-            }
+        if ( ! preg_match( self::CODE_TOKEN, $text ) ) {
+            return false;
         }
-        return false;
+        preg_match_all( '/\p{L}{2,}/u', (string) preg_replace( self::CODE_TOKEN, ' ', $text ), $words );
+        return count( $words[0] ) < 3;
     }
 
     /**
@@ -136,20 +144,23 @@ final class Transleti_Retry_Casing {
      * Deliberately narrow: no flags or widths, so ordinary text such as "50% off"
      * ("% o") or "100% sure" is never mistaken for a placeholder.
      *
+     * Code tokens inside text ("LU-P-5202" in an address) are shielded the same way:
+     * the engine dropped digits and added spaces to them.
+     *
      * @return array [ protected text, token => placeholder map ]
      */
     public static function protect( string $text ): array {
         $map = array();
         $idx = 0;
-        $text = preg_replace_callback(
-            '/%(?:\d+\$)?(?:\.\d+)?[sdf]|%%/',
-            function ( $m ) use ( &$map, &$idx ) {
-                $token         = self::TOKEN . $idx++;
-                $map[ $token ] = $m[0];
-                return $token;
-            },
-            $text
-        );
+        $shield = function ( $m ) use ( &$map, &$idx ) {
+            $token         = self::TOKEN . $idx++;
+            $map[ $token ] = $m[0];
+            return $token;
+        };
+        // Codes first: once a placeholder is a token, "100%d" reads "100RCPH0",
+        // which looks like a code itself and would be shielded twice.
+        $text = preg_replace_callback( self::CODE_TOKEN, $shield, $text );
+        $text = preg_replace_callback( '/%(?:\d+\$)?(?:\.\d+)?[sdf]|%%/', $shield, $text );
         return array( $text, $map );
     }
 

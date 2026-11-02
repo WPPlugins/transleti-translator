@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.53
+Stable tag: 1.9.54
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -167,6 +167,16 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.54 =
+* Fix: **page addresses of new content stopped being translated on sites running TranslatePress.** TranslatePress renamed the tables where translated addresses live, and the plugin still looked for the old name. Not finding it, it concluded that address translation was switched off and skipped every new page, listing and category, so their addresses stayed in the original language in every other language. Addresses are translated again, and categories beyond the first 200 of each kind are now picked up too.
+* Fix: **system addresses could be translated.** Pieces such as `wp-admin`, `post.php` or `sitemap.xml` are recorded alongside page addresses, and translating them pointed links to files that only exist under their real name. They are now always left as they are.
+* Fix: **on sites behind a proxy, a CDN or a front server, new pages could stay untranslated.** The plugin visits every page in every language to collect its text, and the "translation in progress" page let those visits through only when they came from the server's own address. Behind a proxy they arrive from a public one, so they were held at that page and the text was never collected. Visits now identify themselves with a private key created for each site, and what they see is never kept by a page cache.
+* Fix: **a page could be shown, and cached, with its description in the original language** before the plugin had visited it in that language. Pages now wait for that first visit.
+* Improvement: **much less work on large sites.** Pages were revisited every week whether they had changed or not; on a site with thousands of pages in many languages that never stopped. A page is now revisited as soon as it changes, with a check every 60 days for everything else, and records of deleted pages and removed languages are cleaned up.
+* Improvement: **no extra background requests on every visit.** When the licence had expired, or the site already runs its scheduled tasks from the server, each page view could start another background request that had nothing to do. These requests now only happen when they can do work, and never more than once every five minutes.
+* Improvement: **steadier translation on busy moments.** Requests to the translation service went out all at once, and beyond a few at a time the service answers "busy". They now go out a few at a time, and busy answers are retried.
+* Fix: **codes inside a sentence or an address are protected.** A reference such as a road or licence number inside an address could stop the whole address from being retried, or be altered when it was. The code is now shielded and the rest of the text is translated normally. Names in capital letters with an apostrophe are no longer mistaken for codes.
+
 = 1.9.53 =
 * Fix: **a translation could break the name placeholder and change the capital letters.** When the translation service returned a sentence unchanged, the plugin tried again and then treated the sentence as a title: every word got a capital, and the placeholder that inserts a name (`%1$s`) became `%1$S`, which WordPress no longer replaces — so page descriptions showed "%1$S" instead of the name. Title capitals are now kept for real titles only, placeholders stay exactly as written, sentences keep their normal capitals and proper names keep theirs.
 * Fix: **licence and registration numbers could be altered.** A code such as a tourist licence number comes back from the translation service unchanged — which is correct — but the plugin took that as a failure and retried it, and the retry dropped digits and added spaces. Codes are now recognised and left as they are.
@@ -198,6 +208,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 Earlier releases are listed in changelog.txt, included with the plugin.
 
 == Upgrade Notice ==
+
+= 1.9.54 =
+Recommended for TranslatePress sites: translated page addresses for new content had stopped, and sites behind a proxy or CDN could leave new pages untranslated. Also much less background work on large sites.
 
 = 1.9.53 =
 Recommended for everyone: fixes translations that showed "%1$S" instead of a name and licence numbers altered by translation; translated pages load faster on TranslatePress sites.

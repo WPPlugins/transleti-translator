@@ -264,8 +264,14 @@ class Transleti_Hide_Untranslated_Listings {
         // every language). Requiring those means waiting for something that can
         // never arrive — a permanent 503. If TranslatePress has no record of the
         // string, there is nothing to wait for.
+        //
+        // But "not tracked" also describes a page that simply has not been crawled
+        // in this language yet: its strings are recorded by that crawl. Letting it
+        // through then served the English description (and the page cache kept
+        // it for days). So the exception only applies once the page has been
+        // crawled in this language.
         $has_description = empty($description)
-            || !$this->string_is_tracked($description, $lang)
+            || (!$this->string_is_tracked($description, $lang) && $this->page_was_crawled($post, $lang))
             || $this->has_translation($description, $lang);
 
         // Body content: decided further down by language_content_ready(). The
@@ -344,6 +350,19 @@ class Transleti_Hide_Untranslated_Listings {
      * @param string $lang
      * @return bool
      */
+    private function page_was_crawled($post, $lang) {
+        if (!($post instanceof WP_Post)) {
+            return true;
+        }
+        $state = get_option('transleti_trp_crawl_state', array());
+        if (!is_array($state) || empty($state)) {
+            // No crawler data at all (another crawler, or none yet): keep the
+            // old behaviour rather than holding every page.
+            return true;
+        }
+        return isset($state[$lang . '|post_' . $post->ID]);
+    }
+
     private function string_is_tracked($text, $lang) {
         global $wpdb;
 

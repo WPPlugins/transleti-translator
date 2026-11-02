@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Transleti Translator – Multilingual & Automatic Translation
  * Description: Free multilingual WordPress plugin — translate manually for free, or unlock unlimited automatic translation with a flat-rate API (14-day money-back guarantee). Works standalone or as a translation engine behind WPML, Polylang and TranslatePress.
- * Version: 1.9.53
+ * Version: 1.9.54
  * Author: Transleti
  * Author URI: https://transleti.com
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin constants
-define( 'TRANSLETI_VERSION', '1.9.53' );
+define( 'TRANSLETI_VERSION', '1.9.54' );
 define( 'TRANSLETI_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TRANSLETI_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
@@ -41,6 +41,9 @@ spl_autoload_register( function ( $class ) {
         require_once $file_path;
     }
 } );
+
+// Our own crawler identifies itself with a header (see Transleti_Crawl_Auth).
+Transleti_Crawl_Auth::boot();
 
 /**
  * Lightweight debug logger used by the WPML connector-mode classes.
