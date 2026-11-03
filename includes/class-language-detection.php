@@ -146,7 +146,7 @@ class Transleti_Language_Detection {
         // currency, and landed in Spanish because that is what their browser asks
         // for. The old cookie only recorded THAT we had redirected, not WHERE to,
         // so it could not answer this question.
-        $path_now = wp_parse_url( $request_uri, PHP_URL_PATH );
+        $path_now = Transleti_Url_Converter::strip_home_path( (string) wp_parse_url( $request_uri, PHP_URL_PATH ) );
         if ( ( $path_now === '/' || $path_now === '' ) && ! empty( $_COOKIE[ self::PREF_COOKIE ] ) ) {
             $pref = sanitize_text_field( wp_unslash( $_COOKIE[ self::PREF_COOKIE ] ) );
             $langs = (array) ( $this->settings['translation_languages'] ?? [] );
@@ -193,7 +193,7 @@ class Transleti_Language_Detection {
         }
 
         // Only redirect on the homepage or if no specific page is requested
-        $path = wp_parse_url( $request_uri, PHP_URL_PATH );
+        $path = Transleti_Url_Converter::strip_home_path( (string) wp_parse_url( $request_uri, PHP_URL_PATH ) ); // Root of a subdirectory install counts as the homepage.
         if ( $path !== '/' && $path !== '' ) {
             // Only redirect from homepage by default
             return;

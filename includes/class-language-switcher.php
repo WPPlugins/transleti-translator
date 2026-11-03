@@ -98,6 +98,8 @@ class Transleti_Language_Switcher {
             ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) )
             : '/';
         $path = $original_path ?: wp_parse_url( $current_uri, PHP_URL_PATH );
+        // Language slug comes after the install path of a subdirectory WordPress.
+        $path = Transleti_Url_Converter::strip_home_path( (string) $path );
 
         $segments = array_filter( explode( '/', trim($path, '/') ) );
         $first = reset( $segments );

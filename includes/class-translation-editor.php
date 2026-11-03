@@ -127,16 +127,15 @@ class Transleti_Translation_Editor {
         // CRITICAL: do NOT pass the prefixed path through home_url() — the
         // home_url filter adds the current language prefix again, producing
         // /ar/ar/. Build scheme+host from home_url('/') and append path raw.
+        // original_path already includes the subdirectory of a WordPress
+        // installed below the root; the fallback adds it explicitly.
         $url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
         $original_path = $url_converter ? $url_converter->get_original_path() : '';
         if ( $original_path === '' ) {
             $slug          = $this->settings['url_slugs'][ $initial_language ] ?? '';
-            $original_path = '/' . trim( $slug, '/' ) . '/';
+            $original_path = Transleti_Url_Converter::home_path() . '/' . trim( $slug, '/' ) . '/';
         }
-        $home          = home_url( '/' );
-        $scheme        = wp_parse_url( $home, PHP_URL_SCHEME );
-        $host          = wp_parse_url( $home, PHP_URL_HOST );
-        $preview_url   = add_query_arg( 'transleti-edit', 'preview', $scheme . '://' . $host . $original_path );
+        $preview_url   = add_query_arg( 'transleti-edit', 'preview', Transleti_Url_Converter::site_origin() . $original_path );
 
         // Optional: deep-link to a specific string (set by the stuck-strings admin
         // notice). Read-only navigation hint forwarded to the editor JS; no DB
@@ -218,8 +217,7 @@ class Transleti_Translation_Editor {
         $first_secondary_slug = $this->settings['url_slugs'][ $first_secondary ] ?? '';
 
         $home   = home_url( '/' );
-        $scheme = wp_parse_url( $home, PHP_URL_SCHEME );
-        $host   = wp_parse_url( $home, PHP_URL_HOST );
+        $origin = Transleti_Url_Converter::site_origin();
 
         $base = '';
         if ( ! is_admin() ) {
@@ -228,13 +226,13 @@ class Transleti_Translation_Editor {
                 $url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
                 $path          = $url_converter ? $url_converter->get_original_path() : '';
                 if ( $path !== '' ) {
-                    $base = $scheme . '://' . $host . $path;
+                    $base = $origin . $path;
                 }
             }
         }
 
         if ( $base === '' && $first_secondary_slug !== '' ) {
-            $base = $scheme . '://' . $host . '/' . trim( $first_secondary_slug, '/' ) . '/';
+            $base = $origin . Transleti_Url_Converter::home_path() . '/' . trim( $first_secondary_slug, '/' ) . '/';
         }
 
         if ( $base === '' ) {

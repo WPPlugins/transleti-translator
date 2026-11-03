@@ -598,6 +598,8 @@ class Transleti_Hide_Untranslated_Listings {
 
         // Get URLs for buttons - simple approach using current URL
         $current_request_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+        // Subdirectory install: drop the install path here, re-add it to the base below.
+        $current_request_uri = Transleti_Url_Converter::strip_home_path( $current_request_uri );
 
         // Get base site URL without any language prefix
         // Use site_url() which is less likely to be modified by TranslatePress
@@ -624,6 +626,7 @@ class Transleti_Hide_Untranslated_Listings {
                 $site_base .= ':' . $parsed['port'];
             }
         }
+        $site_base .= Transleti_Url_Converter::home_path();
 
         // Get URL slugs from TranslatePress settings (es_ES → "es", pt_BR → "pt-br", etc.)
         $trp_settings   = get_option( 'trp_settings', array() );
@@ -1422,7 +1425,7 @@ class Transleti_Hide_Untranslated_Listings {
         }
 
         if (isset($_SERVER['REQUEST_URI'])) {
-            $uri = sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI']));
+            $uri = Transleti_Url_Converter::strip_home_path( sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) );
             // Match patterns like /es_es/, /pt_pt/, /en-us/, etc.
             if (preg_match('#^/([a-z]{2}[-_][a-z]{2})/#i', $uri, $matches)) {
                 return str_replace('-', '_', $matches[1]);

@@ -206,6 +206,10 @@ class Transleti_Seo_Pack {
         if ( empty( $path ) || $path === '/' ) {
             return;
         }
+        // Leave the install path of a subdirectory WordPress out of the slug
+        // lookup and put it back when writing the request.
+        $base = Transleti_Url_Converter::home_path();
+        $path = Transleti_Url_Converter::strip_home_path( $path );
 
         $segments = array_filter( explode( '/', trim( $path, '/' ) ) );
         if ( empty( $segments ) ) {
@@ -224,7 +228,7 @@ class Transleti_Seo_Pack {
 
         if ( $changed ) {
             // Write back without language prefix (strip_lang_prefix already removed it)
-            $new_path = '/' . implode( '/', $segments ) . '/';
+            $new_path = $base . '/' . implode( '/', $segments ) . '/';
             $query = wp_parse_url( $request_uri, PHP_URL_QUERY );
             $_SERVER['REQUEST_URI'] = $new_path . ( $query ? '?' . $query : '' );
             if ( isset( $_SERVER['REDIRECT_URL'] ) ) {

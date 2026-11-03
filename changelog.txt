@@ -4,6 +4,10 @@ Transleti Translator — full changelog
 The readme.txt only carries the most recent releases, because WordPress.org
 truncates that section at 5,000 characters. The complete history lives here.
 
+= 1.9.55 =
+* Fix: **sites with WordPress installed in a subfolder could not show their translations.** With WordPress at an address such as `example.com/blog/`, the plugin looked for the language right after the domain and found the folder name instead, so `example.com/blog/en/` was never recognised as English and visitors got the original language. The visual editor also opened its preview without the folder (`example.com/en/`). Language addresses, the language switcher, translated page addresses, the editor and the "translation in progress" page now keep the folder. Sites installed at the root of their domain are not affected.
+* New: **contact email in diagnostic reports.** The Support tab has an optional contact email field, pre-filled with your administrator email, so support can reply to the report. Clear it to send the report without one. The readme now also explains what a diagnostic report contains.
+
 = 1.9.54 =
 * Fix: **page addresses of new content stopped being translated on sites running TranslatePress.** TranslatePress renamed the tables where translated addresses live, and the plugin still looked for the old name. Not finding it, it concluded that address translation was switched off and skipped every new page, listing and category, so their addresses stayed in the original language in every other language. Addresses are translated again, and categories beyond the first 200 of each kind are now picked up too.
 * Fix: **system addresses could be translated.** Pieces such as `wp-admin`, `post.php` or `sitemap.xml` are recorded alongside page addresses, and translating them pointed links to files that only exist under their real name. They are now always left as they are.

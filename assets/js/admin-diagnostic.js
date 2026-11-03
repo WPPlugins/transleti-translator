@@ -5,6 +5,7 @@
     btn.addEventListener( 'click', function () {
         var note   = ( document.getElementById( 'transleti-diagnostic-note' ) || {} ).value || '';
         var post   = ( document.getElementById( 'transleti-diagnostic-post' ) || {} ).value || '';
+        var email  = ( document.getElementById( 'transleti-diagnostic-email' ) || {} ).value || '';
         var out    = document.getElementById( 'transleti-diagnostic-result' );
         var l10n   = window.transletiDiagnosticL10n || {};
         var config = window.transletiSettings || {};
@@ -18,7 +19,8 @@
         var body = 'action=transleti_send_diagnostic'
             + '&nonce=' + encodeURIComponent( config.diagnosticNonce || '' )
             + '&note='  + encodeURIComponent( note )
-            + '&inspect_post=' + encodeURIComponent( post );
+            + '&inspect_post=' + encodeURIComponent( post )
+            + '&contact_email=' + encodeURIComponent( email );
 
         var xhr = new XMLHttpRequest();
         xhr.open( 'POST', config.ajaxUrl || '', true );

@@ -1166,6 +1166,13 @@ class Transleti_Core {
             $inspect = isset( $_POST['inspect_post'] ) ? sanitize_text_field( wp_unslash( $_POST['inspect_post'] ) ) : '';
             $report  = Transleti_Diagnostic_Report::collect( $note, $inspect );
 
+            // Optional reply address, typed (or left pre-filled) by the admin in
+            // the Support tab. Only a valid address is sent; empty means none.
+            $email = isset( $_POST['contact_email'] ) ? sanitize_email( wp_unslash( $_POST['contact_email'] ) ) : '';
+            if ( '' !== $email && is_email( $email ) ) {
+                $report['contact_email'] = $email;
+            }
+
             $opts    = get_option( 'transleti_settings', [] );
             $api_key = is_array( $opts ) && ! empty( $opts['api_key'] ) ? (string) $opts['api_key'] : '';
 

@@ -218,7 +218,13 @@ class Transleti_Url_Converter {
             return;
         }
 
-        $segments = array_filter( explode( '/', $path ) );
+        // WordPress in a subdirectory: the language slug comes after the
+        // install path (/blog/en/about/), so look for it in the part below it
+        // and put the install path back when rewriting the request.
+        $base     = self::home_path();
+        $rel_path = self::strip_home_path( $path );
+
+        $segments = array_filter( explode( '/', $rel_path ) );
         if ( empty( $segments ) ) {
             return;
         }
@@ -240,7 +246,9 @@ class Transleti_Url_Converter {
             global $transleti_current_language;
             $transleti_current_language = $lang_code;
 
-            // Store original path before stripping (for use in footer etc.)
+            // Store original path before stripping (for use in footer etc.).
+            // It keeps the install path, so origin + original_path is the URL
+            // the visitor actually requested.
             $this->original_path = $path;
 
             // Store raw REQUEST_URI before stripping (for redirect_canonical hook)
@@ -248,10 +256,11 @@ class Transleti_Url_Converter {
 
             // If stripping leaves just '/' (i.e., original URL was /{lang}/ for homepage),
             // set flag to skip adding prefix to home_url() to prevent redirect loop
-            $stripped = preg_replace( '#^/' . preg_quote( $slug, '#' ) . '(/|$)#', '/', $path );
-            if ( $stripped === '/' ) {
+            $stripped_rel = preg_replace( '#^/' . preg_quote( $slug, '#' ) . '(/|$)#', '/', $rel_path );
+            if ( $stripped_rel === '/' ) {
                 $this->skip_home_prefix = true;
             }
+            $stripped = $base . $stripped_rel;
 
             // Remove the language prefix from REQUEST_URI
             $query = wp_parse_url( $request_uri, PHP_URL_QUERY );
@@ -322,6 +331,60 @@ class Transleti_Url_Converter {
 
     public function get_original_path(): string {
         return $this->original_path ?? '';
+    }
+
+    /**
+     * Path of a WordPress installed in a subdirectory, e.g. "/blog" for
+     * http://example.com/blog. Empty string when WordPress lives at the root.
+     *
+     * Read from the raw "home" option so the language prefix added by our own
+     * home_url filter never leaks in.
+     */
+    public static function home_path(): string {
+        $path = wp_parse_url( (string) get_option( 'home' ), PHP_URL_PATH );
+        if ( ! is_string( $path ) ) {
+            return '';
+        }
+        $path = '/' . trim( $path, '/' );
+        return '/' === $path ? '' : $path;
+    }
+
+    /**
+     * Remove the subdirectory install path from the start of a URL path, so the
+     * language slug is always the first segment: "/blog/en/about/" → "/en/about/".
+     * Paths outside the install directory are returned unchanged.
+     */
+    public static function strip_home_path( string $path ): string {
+        $base = self::home_path();
+        if ( '' === $base || '' === $path ) {
+            return $path;
+        }
+        $len = strlen( $base );
+        if ( 0 !== strncasecmp( $path, $base, $len ) ) {
+            return $path;
+        }
+        $rest = (string) substr( $path, $len );
+        if ( '' === $rest ) {
+            return '/';
+        }
+        return '/' === $rest[0] ? $rest : $path;
+    }
+
+    /**
+     * Scheme, host and port of the site, without any path: "http://localhost:8080".
+     * Append a path that already includes the install directory (such as
+     * get_original_path()) to get a full URL.
+     */
+    public static function site_origin(): string {
+        $parts = wp_parse_url( (string) get_option( 'home' ) );
+        if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+            return '';
+        }
+        $origin = ( $parts['scheme'] ?? 'http' ) . '://' . $parts['host'];
+        if ( ! empty( $parts['port'] ) ) {
+            $origin .= ':' . $parts['port'];
+        }
+        return $origin;
     }
 
     /**

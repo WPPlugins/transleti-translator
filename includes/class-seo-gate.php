@@ -338,6 +338,8 @@ class Transleti_Seo_Gate {
      */
     public function build_pending_page( ?\WP_Post $post, string $current_lang, string $default_lang ): string {
         $current_request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
+        // Subdirectory install: drop the install path here, re-add it to the base.
+        $current_request_uri = Transleti_Url_Converter::strip_home_path( $current_request_uri );
 
         $site_base = site_url();
         if ( empty( $site_base ) ) {
@@ -350,6 +352,7 @@ class Transleti_Seo_Gate {
                 $site_base .= ':' . $parsed['port'];
             }
         }
+        $site_base .= Transleti_Url_Converter::home_path();
 
         $url_slugs         = $this->settings['url_slugs'] ?? [];
         $current_lang_slug = $url_slugs[ $current_lang ] ?? strtolower( substr( $current_lang, 0, 2 ) );

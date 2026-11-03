@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.54
+Stable tag: 1.9.55
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -146,6 +146,8 @@ This plugin can optionally connect to the Transleti translation API (`api.transl
 
 **When it is sent:** when the background translation cron runs, when you save a post that needs re-translation, or when you trigger a manual translation from the settings page.
 
+**Diagnostic reports (any mode, only on request):** when you press "Send Diagnostic Report" in the Support tab, the plugin sends a report to `api.transleti.com` with your WordPress/PHP versions, theme, active plugins, Transleti settings (no secrets), translation counts, a connection test and recent Transleti-related debug.log lines. It also includes the issue description, the post you ask to inspect and the contact email, if you fill them in. Nothing is sent until you press the button.
+
 **Service provider:** Transleti — `https://transleti.com`
 
 * Terms of Service: https://transleti.com/terms
@@ -167,6 +169,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.55 =
+* Fix: **sites with WordPress installed in a subfolder could not show their translations.** With WordPress at an address such as `example.com/blog/`, the plugin looked for the language right after the domain and found the folder name instead, so `example.com/blog/en/` was never recognised as English and visitors got the original language. The visual editor also opened its preview without the folder (`example.com/en/`). Language addresses, the language switcher, translated page addresses, the editor and the "translation in progress" page now keep the folder. Sites installed at the root of their domain are not affected.
+* New: **contact email in diagnostic reports.** The Support tab has an optional contact email field, pre-filled with your administrator email, so support can reply to the report. Clear it to send the report without one. The readme now also explains what a diagnostic report contains.
 = 1.9.54 =
 * Fix: **page addresses of new content stopped being translated on sites running TranslatePress.** TranslatePress renamed the tables where translated addresses live, and the plugin still looked for the old name. Not finding it, it concluded that address translation was switched off and skipped every new page, listing and category, so their addresses stayed in the original language in every other language. Addresses are translated again, and categories beyond the first 200 of each kind are now picked up too.
 * Fix: **system addresses could be translated.** Pieces such as `wp-admin`, `post.php` or `sitemap.xml` are recorded alongside page addresses, and translating them pointed links to files that only exist under their real name. They are now always left as they are.
@@ -177,89 +182,13 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Improvement: **steadier translation on busy moments.** Requests to the translation service went out all at once, and beyond a few at a time the service answers "busy". They now go out a few at a time, and busy answers are retried.
 * Fix: **codes inside a sentence or an address are protected.** A reference such as a road or licence number inside an address could stop the whole address from being retried, or be altered when it was. The code is now shielded and the rest of the text is translated normally. Names in capital letters with an apostrophe are no longer mistaken for codes.
 
-= 1.9.53 =
-* Fix: **a translation could break the name placeholder and change the capital letters.** When the translation service returned a sentence unchanged, the plugin tried again and then treated the sentence as a title: every word got a capital, and the placeholder that inserts a name (`%1$s`) became `%1$S`, which WordPress no longer replaces — so page descriptions showed "%1$S" instead of the name. Title capitals are now kept for real titles only, placeholders stay exactly as written, sentences keep their normal capitals and proper names keep theirs.
-* Fix: **licence and registration numbers could be altered.** A code such as a tourist licence number comes back from the translation service unchanged — which is correct — but the plugin took that as a failure and retried it, and the retry dropped digits and added spaces. Codes are now recognised and left as they are.
-* Fix: **sites without an active API key kept calling the translation service on every scheduled run.** The language check that runs before translating did not look at the licence, so a site with no key — or an expired one — asked the service to identify the language of its text on every run, was refused each time and started over on the next run. It now follows the same licence check as translation.
-* Improvement: **translated pages load faster on sites running TranslatePress.** Before serving a page in another language, the plugin looked up each piece of its text in that language's dictionary to describe the page in the debug log — even with the log switched off, and with searches that read the whole dictionary every time. On a catalogue with 60,000 strings per language that added about 0.3 seconds to every uncached page. The description is now only worked out when the log is really written, and the remaining lookups use the dictionary index first. Pages are served or held exactly as before.
-= 1.9.52 =
-* Improvement: **new pages are translated first.** The crawler that collects the text of each page walked one long queue in a fixed order, mixing pages that had never been translated with the weekly refresh of pages that were already live. On a large site a page published today — or the home page of a language just added — could wait behind thousands of refreshes, showing the "translation in progress" page for days. Each run now spends its time on pages never translated first, and only what is left on refreshes. The home page and regular pages go first, so a newly added language is usable within minutes.
-* Improvement: **no time wasted on pages that only redirect.** WooCommerce products attached to another item — for example the checkout product a listing plugin creates for each listing — redirect to that item, so crawling them only rendered the same page again. On a listings site this was half of all crawling. They are now skipped; the `transleti_skip_crawl_post` filter lets you skip other content.
-= 1.9.51 =
-* Improvement: **search engines are only told about pages that are already translated.** The XML sitemap and the hreflang tags listed every page in every language, including the ones still waiting for their translation, which answer with the temporary "translation in progress" page. On a large catalogue that was most of the sitemap, and a search engine that meets that many temporary errors slows down crawling of the whole site — translated pages included. Each page now joins the sitemap and the hreflang tags of a language as soon as it is served translated in that language, using the same rule as the "translation in progress" page. For sites running TranslatePress.
-* Improvement: **pages no longer wait for the translation service while a visitor is loading them.** Text that had not been translated yet was sent for translation during the page load, so the visitor waited for the translation service. It is now translated in the background; until the next pass, a few minutes later, it shows in the original language. Sites that prefer the old behaviour can raise the limit with the `transleti_max_render_translations` filter.
-* Fix: **on slow servers, pages could stay on the "translation in progress" page for good.** The crawler that collects the text of each page gave up after 5 seconds. Where an uncached page takes longer than that to build, every visit counted as a failure, the queue stopped moving and the page never came out of the waiting page. It now waits up to 30 seconds, adjustable with the `transleti_crawl_timeout` filter.
-
-= 1.9.50 =
-* Fix: **text you marked as untranslatable was translated anyway.** The standard way to protect an identifier — a licence number, a product code, a catalogue reference — is to mark it with `translate="no"`, and it did nothing at all. Two things were wrong at once: the plugin did not look at the mark, and WordPress removed the mark when you saved the page, so there was no sign anything had gone wrong until a wrong number appeared on the published page. A tourist licence number came back from the translation service with six digits missing. Marks are now kept when you save and respected everywhere — in the text, in image descriptions, and in the page description that search engines read, where the identifier used to travel inside a sentence that did need translating. `class="notranslate"` works as well.
-* Fix: **paid translations were invisible on sites running TranslatePress.** Translations produced by the premium engine were stored with a marker TranslatePress does not recognise, so it never showed them: the page kept the original English and marked that text as "do not translate", which then stopped this plugin from touching it either. The wording stayed in the original language permanently, with the finished translation sitting in the database right beside it. On one site this affected 29,101 strings across 12 languages. New translations are stored in a form TranslatePress reads, and the ones already stored are converted on upgrade — gradually, a few seconds at a time from the admin, so a large site is not slowed down. Nothing is deleted and nothing is translated again.
-* Fix: **dates were sent for translation, and came back as other dates.** A date has nothing to translate — your site already writes it in the right language — but it was collected like any other text, and a different one arrives every day, so each day added a new entry that had never been seen before. Some came back mangled: a Japanese date turned into a different day, an Italian one had its digits shuffled, and a Chinese one arrived with a city name inserted into it. Dates are now left alone, which also stops the stored text growing by a few entries a day for no reason.
-
-= 1.9.49 =
-* Fix: **text could stay in your original language for good, on sites running TranslatePress.** When the translation service was busy or a request failed, it sometimes returned the text exactly as it was sent. That was stored as the finished translation, so the phrase stayed in the original language and nothing ever tried it again — a momentary hiccup became permanent. Wording that repeats unchanged is now retried a few times before being accepted, while single words that genuinely stay the same in every language, such as product names or units, are still accepted straight away.
-
-= 1.9.48 =
-* New: **remove interface text that only administrators ever see.** Some plugins add their own toolbar entries and settings labels, which only appear when an editor is logged in. Earlier versions collected that text along with the rest of your site, so it counted towards the strings still to translate and made the remaining work look far larger than it was. Under *Settings → Transleti Translator* you can now check how many stored strings have never appeared on a public page, see examples of them, and remove them in one go. Translations you edited by hand are never touched, and nothing is removed until you ask for it.
-* Fix: **translation could stop for good on sites running TranslatePress.** The addresses used to visit your pages and collect their text were built from a value that TranslatePress rewrites, so they came out malformed — every visit failed, and because only successful visits were recorded, the same pages were retried forever while the rest of the site waited behind them. Progress simply froze, with no error anywhere and the plugin still reporting itself as running. Addresses are now built from the page's own address, and any language already in it is handled correctly.
-* Fix: **one unreachable page no longer blocks all the others.** A page that cannot be fetched — a redirect loop, a deleted page, an error from another plugin — is now set aside after a few attempts and retried on the next scheduled pass, instead of holding up the queue indefinitely.
-* Fix: **languages now take turns even when a pass finds nothing to do.** The rotation only advanced after a successful pass, so a language whose pages were all failing kept its place at the front and the languages behind it never got their turn.
-
-
-Earlier releases are listed in changelog.txt, included with the plugin.
-
 == Upgrade Notice ==
+
+= 1.9.55 =
+Recommended if WordPress is installed in a subfolder (for example `example.com/blog/`): translated pages and the visual editor now work there.
 
 = 1.9.54 =
 Recommended for TranslatePress sites: translated page addresses for new content had stopped, and sites behind a proxy or CDN could leave new pages untranslated. Also much less background work on large sites.
 
 = 1.9.53 =
 Recommended for everyone: fixes translations that showed "%1$S" instead of a name and licence numbers altered by translation; translated pages load faster on TranslatePress sites.
-
-= 1.9.52 =
-Recommended for large TranslatePress sites and for anyone adding a language: never-translated pages are now crawled before the weekly refresh, so new pages and new languages appear in hours instead of days.
-
-= 1.9.51 =
-Recommended for large TranslatePress sites: the sitemap and hreflang tags now list only pages that are already translated, so search engines stop running into pages that are still being translated. Pages also load faster, because they no longer wait for the translation service.
-
-= 1.9.50 =
-Important for TranslatePress users on the premium engine: paid translations were stored in a form TranslatePress cannot read, so they were never shown. Also fixes text marked `translate="no"` being translated anyway, and dates coming back as a different date.
-
-= 1.9.49 =
-Recommended for TranslatePress users: a busy moment on the translation service could leave wording stuck in your original language permanently, because the unchanged text was stored as the finished translation. It is now retried instead.
-
-= 1.9.48 =
-Important for TranslatePress users: translation could freeze permanently, because the pages used to collect text were requested with malformed addresses and one unreachable page blocked every other. Also removes admin-only interface text collected by mistake.
-
-= 1.9.47 =
-Important if your translation appears stuck. On common hosting plans the translator could stop before doing any work, or be cut short every run without saving its progress, leaving the bar at 0%. Both are fixed, and admin-only toolbar text no longer counts towards the strings still to translate.
-
-= 1.9.46 =
-Adds support for caching plugins. The "translation in progress" page and the entry page are no longer stored by a cache, and finished translations clear the cached copy of the page.
-
-= 1.9.31 =
-Stops untranslatable SEO titles/descriptions from retrying forever and cleans up the "blocked over an hour" notice (no more internal post types or title-less entries). Recommended for all sites.
-
-= 1.9.30 =
-Keeps the translated home page on the "pending" page instead of showing it at lower quality when the higher-quality home/SEO translation is briefly unavailable. Recommended for all sites.
-
-= 1.9.29 =
-Improved translation quality and SEO on the home page (title, meta description and menus) and fixes secondary languages getting stuck below 100%. Recommended for all sites.
-
-= 1.9.23 =
-Fixes WooCommerce Blocks cart / checkout: product short descriptions now translate correctly and are no longer clipped after ~15 characters on locales that mistranslate the "Word count type" hint. Also clarifies that the 7-day API trial requires no card.
-
-= 1.9.22 =
-Fixes per-language progress getting stuck around 95-96% on mixed-script content (Arabic, Hebrew, Russian, Greek, Czech). Recommended for all sites with non-Latin target languages.
-
-= 1.9.21 =
-Fixes a visual-editor regression where clicks on theme menu items (GeneratePress, Astra, Divi, Elementor Pro) didn't open the translation panel. Recommended for all users editing menus visually.
-
-= 1.9.20 =
-Adds visual-editor support for Hebrew, Greek, Hindi, Thai, Georgian and Armenian menus, plus a fix for clicking duplicated strings. Recommended.
-
-= 1.0.6 =
-Maintenance release with security hardening and Plugin Directory packaging fixes. Recommended for all users.
-
-= 1.0.5 =
-Important multilingual sitemap fix. After upgrading, purge any sitemap cache from your SEO plugin and resubmit the sitemap to Google Search Console.
-

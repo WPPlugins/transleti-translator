@@ -276,7 +276,7 @@ class Transleti_Settings {
             <?php esc_html_e( 'Send a diagnostic report to Transleti support. This helps us identify and fix translation issues on your site (theme/plugin conflicts, Elementor/Gutenberg parsing, missing translations, etc.).', 'transleti-translator' ); ?>
         </p>
         <p style="color:#666;font-size:12px;">
-            <?php esc_html_e( 'The report includes: WP/PHP version, theme, active plugins, your Transleti settings (no secrets), translation counts, LibreTranslate connectivity test and the last lines of debug.log filtered to Transleti/LibreTranslate. No post content or visitor data is sent unless you provide a post URL/ID below.', 'transleti-translator' ); ?>
+            <?php esc_html_e( 'The report includes: WP/PHP version, theme, active plugins, your Transleti settings (no secrets), translation counts, LibreTranslate connectivity test and the last lines of debug.log filtered to Transleti/LibreTranslate. No post content or visitor data is sent unless you provide a post URL/ID below. Your email address is included only if you leave it in the contact field.', 'transleti-translator' ); ?>
         </p>
 
         <table class="form-table">
@@ -291,6 +291,13 @@ class Transleti_Settings {
                 <td>
                     <input type="text" id="transleti-diagnostic-post" class="regular-text" style="width:100%;max-width:500px;" placeholder="<?php esc_attr_e( 'Post URL or ID, e.g. https://example.com/my-page or 1234', 'transleti-translator' ); ?>" />
                     <p class="description"><?php esc_html_e( 'If a particular page is broken, paste its URL here. Transleti will include its content/structure (Elementor widgets or Gutenberg blocks) in the report.', 'transleti-translator' ); ?></p>
+                </td>
+            </tr>
+            <tr>
+                <th scope="row"><label for="transleti-diagnostic-email"><?php esc_html_e( 'Contact email (optional)', 'transleti-translator' ); ?></label></th>
+                <td>
+                    <input type="email" id="transleti-diagnostic-email" class="regular-text" value="<?php echo esc_attr( wp_get_current_user()->user_email ); ?>" />
+                    <p class="description"><?php esc_html_e( 'Sent with the report only so Transleti support can reply to you about it. Clear the field to send the report without an email address.', 'transleti-translator' ); ?></p>
                 </td>
             </tr>
             <tr>
