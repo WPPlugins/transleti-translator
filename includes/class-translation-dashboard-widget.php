@@ -30,7 +30,21 @@ class Transleti_Translation_Dashboard_Widget {
 
         $counts['per_language'] = array();
 
-        // Total crawlable URLs: published posts + public taxonomy terms
+        // Total crawlable URLs: the very list the crawler walks, when it has
+        // been built. Counting every public post instead included WooCommerce
+        // products attached to a listing (the crawler skips them: they only
+        // redirect to the listing), so a finished site showed 55 %.
+        $crawl_urls = get_transient('transleti_trp_crawl_urls');
+        $crawl_ids  = array();
+        if (is_array($crawl_urls) && !empty($crawl_urls)) {
+            foreach ($crawl_urls as $page) {
+                if (isset($page['id'])) {
+                    $crawl_ids[$page['id']] = true;
+                }
+            }
+        }
+
+        // Fallback before the first crawl: published posts + public taxonomy terms
         $post_types = get_post_types(array('public' => true), 'names');
         $placeholders = implode(",", array_fill(0, count($post_types), "%s"));
         $total_pages = (int) $wpdb->get_var(
@@ -39,6 +53,9 @@ class Transleti_Translation_Dashboard_Widget {
         $taxonomies = get_taxonomies(array('public' => true), 'names');
         foreach ($taxonomies as $tax) {
             $total_pages += (int) wp_count_terms(array('taxonomy' => $tax, 'hide_empty' => false));
+        }
+        if (!empty($crawl_ids)) {
+            $total_pages = count($crawl_ids);
         }
 
         // Crawl state from wp_options
@@ -107,6 +124,10 @@ class Transleti_Translation_Dashboard_Widget {
             $crawl_last = 0;
             foreach ($crawl_state as $key => $timestamp) {
                 if (strpos($key, $lang . '|') === 0) {
+                    // Only pages still on the list count as done.
+                    if (!empty($crawl_ids) && !isset($crawl_ids[substr($key, strlen($lang) + 1)])) {
+                        continue;
+                    }
                     $crawl_done++;
                     if ($timestamp > $crawl_last) $crawl_last = $timestamp;
                 }

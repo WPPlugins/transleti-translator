@@ -204,6 +204,13 @@ class Transleti_Polylang_Translator {
             'menu_order'   => $source->menu_order,
         ];
 
+        if ( ! $target_id && Transleti_Core::keeps_original_slug( (string) $source->post_type ) ) {
+            // Content type set to keep its address. Polylang only accepts the
+            // same slug in two languages with its "share slugs" option;
+            // otherwise WordPress appends a number.
+            $data['post_name'] = $source->post_name;
+        }
+
         if ( $target_id ) {
             $data['ID'] = $target_id;
             wp_update_post( wp_slash( $data ) );

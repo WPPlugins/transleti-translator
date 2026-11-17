@@ -50,6 +50,9 @@ class Transleti_Seo_Gate {
         if ( $query->is_singular() ) {
             return;
         }
+        if ( $this->is_manual_mode() ) {
+            return;
+        }
 
         $storage_key = $this->get_storage_key( $transleti_current_language );
         if ( ! $storage_key ) {
@@ -447,7 +450,28 @@ class Transleti_Seo_Gate {
         return $html;
     }
 
+    /**
+     * Manual mode: no API key has ever been entered.
+     *
+     * The gate waits for the marker that only automatic translation sets, so
+     * without a key it never lifted: every page in every other language stayed
+     * on the "translation in progress" page for good, however much of it the
+     * owner had translated by hand. In manual mode the owner decides when a
+     * language goes live (the published languages), so pages are served with
+     * whatever has been translated and the original text for the rest.
+     *
+     * A key that has expired or been suspended is NOT manual mode: that site
+     * was translating automatically and keeps the protection, so pages still
+     * waiting for their translation are not shown half done.
+     */
+    private function is_manual_mode(): bool {
+        return '' === trim( (string) ( $this->settings['api_key'] ?? '' ) );
+    }
+
     private function should_skip_gate(): bool {
+        if ( $this->is_manual_mode() ) {
+            return true;
+        }
         if ( php_sapi_name() === 'cli' || defined( 'WP_CLI' ) ) {
             return true;
         }

@@ -812,6 +812,48 @@ class Transleti_TRP_Batch_Translator {
      * addon hooks). This method pre-populates the table from the database so
      * the batch translator can translate slugs without requiring page visits.
      */
+    /**
+     * Take out of a slug batch the ones whose content type keeps its address,
+     * storing each as its own translation. Returns the rest.
+     */
+    private function keep_original_slugs($wpdb, array $slugs, $lang, &$processed, &$run_stats) {
+        $settings = get_option('transleti_settings', array());
+        $keep     = (is_array($settings) && is_array($settings['keep_original_slugs'] ?? null)) ? array_values($settings['keep_original_slugs']) : array();
+        if (empty($keep)) {
+            return $slugs;
+        }
+        $names = array_values(array_unique(wp_list_pluck($slugs, 'original')));
+        $ph_n  = implode(',', array_fill(0, count($names), '%s'));
+        $ph_t  = implode(',', array_fill(0, count($keep), '%s'));
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- one indexed lookup per batch; placeholders built above.
+        $kept = $wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT post_name FROM {$wpdb->posts} WHERE post_name IN ($ph_n) AND post_type IN ($ph_t) AND post_status = 'publish'",
+            array_merge($names, $keep)
+        ));
+        if (empty($kept)) {
+            return $slugs;
+        }
+        $kept = array_flip($kept);
+        $rest = array();
+        foreach ($slugs as $s) {
+            if (!isset($kept[$s['original']])) {
+                $rest[] = $s;
+                continue;
+            }
+            $ok = $wpdb->insert($wpdb->prefix . 'trp_slug_translations', array(
+                'original_id' => $s['original_id'],
+                'translated'  => $s['original'],
+                'language'    => $lang,
+                'status'      => 2,
+            ));
+            if (!$ok) continue;
+            $processed++;
+            if (!isset($run_stats['processed'][$lang])) $run_stats['processed'][$lang] = 0;
+            $run_stats['processed'][$lang]++;
+        }
+        return $rest;
+    }
+
     private function ensure_slug_originals($wpdb) {
         $slug_table = $wpdb->prefix . 'trp_slug_originals';
         if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $slug_table))) {
@@ -917,6 +959,13 @@ class Transleti_TRP_Batch_Translator {
                  WHERE t.id IS NULL{$skip_sql} LIMIT %d",
                 array_merge(array($lang), $skip_args, array($num))
             ), ARRAY_A);
+            if (empty($slugs)) continue;
+
+            // Content types set to keep their address: store the original as
+            // the translation (status 2, like a reviewed one) instead of sending
+            // it to the engine. TranslatePress then serves the same address in
+            // every language and never overwrites it.
+            $slugs = $this->keep_original_slugs($wpdb, $slugs, $lang, $processed, $run_stats);
             if (empty($slugs)) continue;
 
             $originals = wp_list_pluck($slugs, 'original');

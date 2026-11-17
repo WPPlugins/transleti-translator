@@ -162,7 +162,17 @@ class Transleti_Menu_Translator {
             if ( ! in_array( 'transleti-lang-switcher-current', $item->classes, true ) ) {
                 $item->classes[] = 'transleti-lang-switcher-current';
             }
+            // WordPress adds `menu-item-has-children` before this filter runs,
+            // so the placeholder — which had no children then — never got it.
+            // Themes such as Neve build the dropdown (and its arrow) from that
+            // class; without it the other languages were laid out as plain
+            // items next to or below the current one.
+            if ( count( array_diff( $published, [ $current ] ) ) > 0
+                && ! in_array( 'menu-item-has-children', $item->classes, true ) ) {
+                $item->classes[] = 'menu-item-has-children';
+            }
             $new_items[] = $item;
+            $child_order = (int) $item->menu_order;
 
             // Append one child per other published language.
             foreach ( $published as $lang ) {
@@ -171,16 +181,18 @@ class Transleti_Menu_Translator {
                 }
                 $names = $languages_obj->get_language_names( $lang );
                 $flag  = $languages_obj->get_flag_emoji( $lang );
-                $url   = $url_converter->get_url_for_language( $lang );
+                $url   = Transleti_Language_Detection::switcher_url( $url_converter->get_url_for_language( $lang ), $lang, $this->settings );
 
                 $child                   = clone $item;
                 $child->ID               = $next_id;
                 $child->db_id            = $next_id;
                 $child->object_id        = $next_id;
                 $child->menu_item_parent = (string) $parent_id;
+                $child->menu_order       = ++$child_order;
                 $child->title            = $this->format_language_label( $lang, $names, $flag, $style );
                 $child->url              = $url;
                 $child->attr_title       = $names['native_name'] ?? $lang;
+                $child->transleti_lang   = $lang;
                 $child->classes          = [ 'menu-item', 'menu-item-type-custom', 'menu-item-object-custom', 'transleti-lang-switcher-item' ];
                 $child->current          = false;
                 $child->current_item_ancestor = false;
@@ -348,6 +360,19 @@ class Transleti_Menu_Translator {
      */
     public function translate_menu_link( array $atts, $menu_item, $args, int $depth ): array {
         global $transleti_current_language;
+
+        // Language switcher entries already point at their own language. The
+        // one for the default language has no prefix, so adding the current
+        // one sent "back to the default language" to the page being read.
+        // They are also marked so the page-wide link pass leaves them alone.
+        if ( is_object( $menu_item ) && ! empty( $menu_item->transleti_lang ) ) {
+            $languages_obj = Transleti_Core::get_instance()->get_component( 'languages' );
+            $atts['data-transleti-lang'] = (string) $menu_item->transleti_lang;
+            if ( $languages_obj ) {
+                $atts['hreflang'] = $languages_obj->get_hreflang_code( (string) $menu_item->transleti_lang );
+            }
+            return $atts;
+        }
 
         if ( empty( $transleti_current_language ) || $transleti_current_language === $this->settings['default_language'] ) {
             return $atts;

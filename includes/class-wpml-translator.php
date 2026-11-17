@@ -1341,6 +1341,11 @@ class Transleti_WPML_Translator {
         $source_code = $this->detector->locale_to_libretranslate_code($this->detector->get_default_language());
         $target_code = $this->detector->locale_to_libretranslate_code($target_locale);
 
+        if (Transleti_Core::keeps_original_slug($original->post_type)) {
+            // Content type set to keep its address: same slug as the original
+            // (WPML allows the same slug in different languages).
+            $new_slug = $original->post_name;
+        } else {
         // Translate the human-readable title (better results than translating the slug directly)
         $text_to_translate = $original->post_title;
         if (empty($text_to_translate)) {
@@ -1354,6 +1359,7 @@ class Transleti_WPML_Translator {
         }
 
         $new_slug = sanitize_title($translated_text);
+        }
         if (empty($new_slug)) {
             return false;
         }

@@ -1500,6 +1500,12 @@ class Transleti_Settings {
         $s['api_key']  = sanitize_text_field( $input['api_key'] ?? '' );
         $s['do_not_translate'] = sanitize_textarea_field( $input['do_not_translate'] ?? '' );
 
+        $public_types = get_post_types( [ 'public' => true ], 'names' );
+        $s['keep_original_slugs'] = array_values( array_intersect(
+            array_map( 'sanitize_key', (array) ( $input['keep_original_slugs'] ?? [] ) ),
+            array_values( $public_types )
+        ) );
+
         // If the key was just entered or changed, auto-activate the domain
         // against the gateway so the user doesn't have to click a second
         // button. Mirrors the flow used by transleti-connector on transleti.com.
@@ -2828,6 +2834,25 @@ class Transleti_Settings {
                     <p class="description"><?php esc_html_e( 'Words or phrases to keep untranslated. One per line, case-sensitive. Longer phrases first.', 'transleti-translator' ); ?></p>
                 </td>
             </tr>
+            <tr>
+                <th scope="row"><?php esc_html_e( 'Keep original addresses', 'transleti-translator' ); ?></th>
+                <td>
+                    <?php
+                    $keep_slugs = is_array( $settings['keep_original_slugs'] ?? null ) ? $settings['keep_original_slugs'] : [];
+                    foreach ( get_post_types( [ 'public' => true ], 'objects' ) as $pt ) :
+                        if ( 'attachment' === $pt->name ) {
+                            continue;
+                        }
+                        ?>
+                        <label style="display:block;margin-bottom:4px;">
+                            <input type="checkbox" name="transleti_settings[keep_original_slugs][]" value="<?php echo esc_attr( $pt->name ); ?>" <?php checked( in_array( $pt->name, $keep_slugs, true ) ); ?> />
+                            <?php echo esc_html( $pt->labels->name ); ?> <code><?php echo esc_html( $pt->name ); ?></code>
+                        </label>
+                    <?php endforeach; ?>
+                    <p class="description"><?php esc_html_e( 'The address (slug) of these content types is not translated: it stays the same in every language, with only the language prefix added. Useful when the slug is a name, such as a hotel, a brand or a product reference. Addresses already translated are not changed.', 'transleti-translator' ); ?></p>
+                    <p class="description"><?php esc_html_e( 'With Polylang, the same address in several languages requires its "share slugs" option; otherwise WordPress adds a number to it.', 'transleti-translator' ); ?></p>
+                </td>
+            </tr>
         </table>
         <?php
     }
@@ -2966,6 +2991,7 @@ class Transleti_Settings {
             'running' => __( 'Running', 'transleti-translator' ),
             'complete' => __( 'Complete', 'transleti-translator' ),
             'error'   => __( 'Error', 'transleti-translator' ),
+            'manual'  => __( 'Manual mode', 'transleti-translator' ),
         ];
         ?>
         <h2><?php esc_html_e( 'Translation Process', 'transleti-translator' ); ?></h2>
@@ -3033,6 +3059,11 @@ class Transleti_Settings {
                 <td>
                     <?php
                     $status = $progress['status'] ?? 'idle';
+                    // Without an API key nothing is translated automatically, so
+                    // "Running" read as if the site were stuck.
+                    if ( '' === trim( (string) ( $settings['api_key'] ?? '' ) ) ) {
+                        $status = 'manual';
+                    }
                     $status_class = $status === 'running' ? 'transleti-status-running' : ( $status === 'error' ? 'transleti-status-error' : 'transleti-status-' . $status );
                     printf(
                         '<span class="transleti-status %s">%s</span>',
@@ -3041,6 +3072,8 @@ class Transleti_Settings {
                     );
                     if ( $status === 'running' ) {
                         echo ' <span class="transleti-status-hint">' . esc_html__( 'Running continuously in the background.', 'transleti-translator' ) . '</span>';
+                    } elseif ( $status === 'manual' ) {
+                        echo ' <span class="transleti-status-hint">' . esc_html__( 'Automatic translation is off because no API key is set. Your pages are published with the translations you add by hand; add an API key in Machine Translation to translate automatically.', 'transleti-translator' ) . '</span>';
                     }
                     ?>
                 </td>

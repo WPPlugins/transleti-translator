@@ -69,7 +69,7 @@ class Transleti_Language_Switcher {
             'div'  => [ 'class' => [], 'data-no-translation' => [] ],
             'ul'   => [ 'class' => [] ],
             'li'   => [ 'class' => [] ],
-            'a'    => [ 'href' => [], 'class' => [], 'hreflang' => [], 'data-lang' => [] ],
+            'a'    => [ 'href' => [], 'class' => [], 'hreflang' => [], 'data-lang' => [], 'data-transleti-lang' => [] ],
             'span' => [ 'class' => [] ],
         ];
     }
@@ -180,18 +180,25 @@ class Transleti_Language_Switcher {
         $languages_obj = Transleti_Core::get_instance()->get_component( 'languages' );
         $url_converter = Transleti_Core::get_instance()->get_component( 'url_converter' );
         $current_lang  = $this->get_current_language();
-        $published     = $this->settings['publish_languages'] ?? $this->settings['translation_languages'];
+        $published     = (array) ( $this->settings['publish_languages'] ?? $this->settings['translation_languages'] );
+        // The default language is never in the published list (it is always
+        // live), so it was missing from the switcher: once on another language
+        // there was no way back to it. The menu switcher already added it.
+        $default = $this->settings['default_language'] ?? '';
+        if ( '' !== $default && ! in_array( $default, $published, true ) ) {
+            array_unshift( $published, $default );
+        }
 
         $html = '';
         foreach ( $published as $lang ) {
             $names      = $languages_obj->get_language_names( $lang );
             $label      = $this->get_label( $lang, $names, $style );
             $flag_emoji = $languages_obj->get_flag_emoji( $lang );
-            $url        = $url_converter ? $url_converter->get_url_for_language( $lang ) : '#';
+            $url        = $url_converter ? Transleti_Language_Detection::switcher_url( $url_converter->get_url_for_language( $lang ), $lang, $this->settings ) : '#';
             $active     = ( $lang === $current_lang ) ? ' transleti-active' : '';
 
             $html .= '<li class="transleti-lang-item' . $active . '">';
-            $html .= '<a href="' . esc_url( $url ) . '" hreflang="' . esc_attr( $languages_obj->get_hreflang_code( $lang ) ) . '">';
+            $html .= '<a href="' . esc_url( $url ) . '" hreflang="' . esc_attr( $languages_obj->get_hreflang_code( $lang ) ) . '" data-transleti-lang="' . esc_attr( $lang ) . '">';
             if ( strpos( $style, 'flags' ) !== false ) {
                 $html .= '<span class="transleti-flag-emoji">' . esc_html( $flag_emoji ) . '</span> ';
             }

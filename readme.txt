@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.55
+Stable tag: 1.9.56
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -45,7 +45,7 @@ Transleti Translator handles posts, pages, custom post types, WooCommerce produc
 * **Visual translation editor** — open any front-end page in an editor frame, click on any string (titles, paragraphs, menu items, buttons, image alts) and edit its translation in a side panel with live preview.
 * **Manual translation editor** — review and refine translations directly in the WordPress post editor for every language.
 * **Manual edit protection** — your manual fixes survive re-translation cycles.
-* **Slug translation** — translated URLs (e.g. `/es/contacto/`) for clean per-language SEO.
+* **Slug translation** — translated URLs (e.g. `/es/contacto/`) for clean per-language SEO, or keep the original address for the content types you choose (hotels, brands, product references).
 * **Menu translation** — duplicates and translates navigation menus per language.
 * **HTML entity and shortcode protection** — prevents corruption of `&copy;`, `[shortcode]`, and similar in translated output.
 * **Custom "do not translate" word list** — keep brand names, product codes and acronyms intact across all languages.
@@ -169,26 +169,28 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.56 =
+* Fix: **in manual mode, pages in other languages were never shown.** Until a page was marked as translated, visitors got the "translation in progress" page, and only automatic translation set that mark. Without an API key it was never set, however much you had translated by hand. In manual mode you decide when a language goes live, so pages are now shown with your translations and the original text for anything not translated yet. Sites with an API key, including an expired one, keep the protection.
+* Fix: **the language switcher could not take you back to the main language.** On a translated page every internal link gets that language's prefix, and the link to the main language has none, so it was given one and pointed back to the page you were reading. Switcher links are now left as they are, in the menu, the floating switcher and the shortcode.
+* Fix: **the main language was missing from the floating switcher and the shortcode**, so on a translated page they only offered the other languages.
+* Fix: **with "Auto-detect visitor language" on, choosing the main language sent you back.** The plugin remembers the language you were reading and honours it on the plain address of the site, which is also where the main language lives. Choosing it from the switcher now counts as a choice and is remembered.
+* Fix: **the menu switcher was not shown as a dropdown in some themes.** The current-language entry did not carry the class themes use for items with a submenu, so in Neve and similar themes the other languages appeared as plain items. Each language now also has its own position.
+* Fix: **forms on translated pages could fail to submit.** Forms that post to admin-post.php, wp-login.php or wp-comments-post.php were given the language prefix, an address where those files do not exist. They now keep their address; the language is still passed along.
+* Fix: **with a hidden login page, /wp-login.php went to an address full of dashes.** Plugins such as WPS Hide Login answer a direct visit to wp-login.php by rewriting it to a made-up address that returns "not found". With the language prefix also on the main language, that address was redirected as /en/-/-/-/… instead of showing the plugin's own page. Only regular pages are now redirected to their language.
+* New: **keep the original address for chosen content types.** In Machine Translation → Translation Rules, tick the content types whose address (slug) should stay the same in every language, with only the language prefix added — useful when the slug is a name, such as a hotel, a brand or a product reference. Works standalone and behind TranslatePress, WPML and Polylang. Addresses already translated are not changed.
+* Fix: **the crawl bar on the dashboard never reached 100 %.** It counted every public post, including WooCommerce products attached to another item, which the crawler skips because they only redirect to it. It now counts the same list of pages the crawler visits.
+* Fix: **diagnostic reports could not find a page from its translated address.** Pasting the address of a translated page (for example `/en/about-me/`) reported "post not found". The language prefix and translated addresses are now understood.
+* Improvement: **manual mode is shown as such.** Without an API key the Translation Process tab said "Running", which looked like a stuck translation. It now says "Manual mode" and explains what that means. Diagnostic reports also state it.
 = 1.9.55 =
 * Fix: **sites with WordPress installed in a subfolder could not show their translations.** With WordPress at an address such as `example.com/blog/`, the plugin looked for the language right after the domain and found the folder name instead, so `example.com/blog/en/` was never recognised as English and visitors got the original language. The visual editor also opened its preview without the folder (`example.com/en/`). Language addresses, the language switcher, translated page addresses, the editor and the "translation in progress" page now keep the folder. Sites installed at the root of their domain are not affected.
 * New: **contact email in diagnostic reports.** The Support tab has an optional contact email field, pre-filled with your administrator email, so support can reply to the report. Clear it to send the report without one. The readme now also explains what a diagnostic report contains.
-= 1.9.54 =
-* Fix: **page addresses of new content stopped being translated on sites running TranslatePress.** TranslatePress renamed the tables where translated addresses live, and the plugin still looked for the old name. Not finding it, it concluded that address translation was switched off and skipped every new page, listing and category, so their addresses stayed in the original language in every other language. Addresses are translated again, and categories beyond the first 200 of each kind are now picked up too.
-* Fix: **system addresses could be translated.** Pieces such as `wp-admin`, `post.php` or `sitemap.xml` are recorded alongside page addresses, and translating them pointed links to files that only exist under their real name. They are now always left as they are.
-* Fix: **on sites behind a proxy, a CDN or a front server, new pages could stay untranslated.** The plugin visits every page in every language to collect its text, and the "translation in progress" page let those visits through only when they came from the server's own address. Behind a proxy they arrive from a public one, so they were held at that page and the text was never collected. Visits now identify themselves with a private key created for each site, and what they see is never kept by a page cache.
-* Fix: **a page could be shown, and cached, with its description in the original language** before the plugin had visited it in that language. Pages now wait for that first visit.
-* Improvement: **much less work on large sites.** Pages were revisited every week whether they had changed or not; on a site with thousands of pages in many languages that never stopped. A page is now revisited as soon as it changes, with a check every 60 days for everything else, and records of deleted pages and removed languages are cleaned up.
-* Improvement: **no extra background requests on every visit.** When the licence had expired, or the site already runs its scheduled tasks from the server, each page view could start another background request that had nothing to do. These requests now only happen when they can do work, and never more than once every five minutes.
-* Improvement: **steadier translation on busy moments.** Requests to the translation service went out all at once, and beyond a few at a time the service answers "busy". They now go out a few at a time, and busy answers are retried.
-* Fix: **codes inside a sentence or an address are protected.** A reference such as a road or licence number inside an address could stop the whole address from being retried, or be altered when it was. The code is now shielded and the rest of the text is translated normally. Names in capital letters with an apostrophe are no longer mistaken for codes.
-
 == Upgrade Notice ==
+
+= 1.9.56 =
+Recommended for everyone, essential in manual mode: translated pages are now shown without an API key, the language switcher takes you back to the main language, forms on translated pages submit correctly, and you can keep the original address for chosen content types.
 
 = 1.9.55 =
 Recommended if WordPress is installed in a subfolder (for example `example.com/blog/`): translated pages and the visual editor now work there.
-
-= 1.9.54 =
-Recommended for TranslatePress sites: translated page addresses for new content had stopped, and sites behind a proxy or CDN could leave new pages untranslated. Also much less background work on large sites.
 
 = 1.9.53 =
 Recommended for everyone: fixes translations that showed "%1$S" instead of a name and licence numbers altered by translation; translated pages load faster on TranslatePress sites.

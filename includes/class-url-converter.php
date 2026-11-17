@@ -113,6 +113,17 @@ class Transleti_Url_Converter {
             return;
         }
 
+        // Only requests WordPress routes through index.php are pages with a
+        // language. A direct request to another PHP file must keep its
+        // address: WPS Hide Login, for one, answers /wp-login.php by
+        // rewriting the request to a made-up path that returns 404, and that
+        // path was then "redirected to its language" as /en/-/-/-/-/…
+        // instead of reaching the plugin's own redirect.
+        $script = isset( $_SERVER['SCRIPT_NAME'] ) ? basename( sanitize_text_field( wp_unslash( $_SERVER['SCRIPT_NAME'] ) ) ) : 'index.php';
+        if ( '' !== $script && 'index.php' !== $script ) {
+            return;
+        }
+
         global $transleti_current_language;
 
         // If $transleti_current_language was already set by strip_lang_prefix_from_request(), we're good.
@@ -529,7 +540,7 @@ class Transleti_Url_Converter {
                     $seg
                 ) );
                 $translated = '';
-                if ( $post_id > 0 ) {
+                if ( $post_id > 0 && ! Transleti_Core::keeps_original_slug( (string) get_post_type( $post_id ) ) ) {
                     $meta = get_post_meta( $post_id, '_transleti_slug_' . $iso, true );
                     if ( is_string( $meta ) && $meta !== '' ) {
                         $translated = $meta;

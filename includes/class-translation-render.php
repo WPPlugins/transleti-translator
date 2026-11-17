@@ -981,6 +981,12 @@ class Transleti_Translation_Render {
                     continue;
                 }
 
+                // Skip language switcher links: each already points at its own
+                // language, and the default language's has no prefix to detect.
+                if ( $link->hasAttribute( 'data-transleti-lang' ) ) {
+                    continue;
+                }
+
                 // Skip if already has language prefix
                 $lang_in_url = $url_converter->get_lang_from_url_string( $href );
                 if ( $lang_in_url !== null ) {
@@ -1002,8 +1008,18 @@ class Transleti_Translation_Render {
                     continue;
                 }
 
+                // Forms that post to a real file — admin-post.php, wp-login.php,
+                // wp-comments-post.php — must keep their address: under the
+                // language prefix the file does not exist and the submission
+                // fails. Links already skipped these; forms did not. The hidden
+                // language field below still tells the handler which language
+                // the visitor was on.
+                $action_path = (string) wp_parse_url( $action, PHP_URL_PATH );
+                $is_php_file = '' !== $action_path && 'php' === strtolower( pathinfo( $action_path, PATHINFO_EXTENSION ) );
+                $is_system   = strpos( $action, '/wp-admin' ) !== false || strpos( $action, '/wp-login' ) !== false;
+
                 $lang_in_url = $url_converter->get_lang_from_url_string( $action );
-                if ( $lang_in_url === null ) {
+                if ( $lang_in_url === null && ! $is_php_file && ! $is_system && ! $url_converter->url_is_file( $action ) ) {
                     $form->setAttribute( 'action', $url_converter->get_url_for_language( $transleti_current_language, $action ) );
                 }
 

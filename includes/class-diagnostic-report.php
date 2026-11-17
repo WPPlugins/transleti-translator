@@ -85,6 +85,7 @@ class Transleti_Diagnostic_Report {
             'translate_slugs'   => $opts['translate_slugs'] ?? '',
             'add_subdirectory_to_default' => $opts['add_subdirectory_to_default'] ?? '',
             'force_language_to_links'     => $opts['force_language_to_links'] ?? '',
+            'manual_mode'       => '' === trim( (string) ( $opts['api_key'] ?? '' ) ),
             'batch_enabled'     => (bool) get_option( 'transleti_batch_enabled' ),
             'batch_progress'    => get_option( 'transleti_batch_progress', [] ),
         ];
@@ -278,8 +279,86 @@ class Transleti_Diagnostic_Report {
         ];
     }
 
+    /**
+     * The post behind an address, including translated ones.
+     *
+     * url_to_postid() knows nothing about language prefixes, so the address
+     * people naturally paste — the translated page they are looking at, such
+     * as /en/about-me/ — was reported as "post not found". Strip the prefix
+     * and, if the remaining slug is a translated one, map it back.
+     */
+    public static function resolve_post_from_url( string $url ): int {
+        $post_id = (int) url_to_postid( $url );
+        if ( $post_id ) {
+            return $post_id;
+        }
+
+        $path  = (string) wp_parse_url( $url, PHP_URL_PATH );
+        $rel   = class_exists( 'Transleti_Url_Converter' ) ? Transleti_Url_Converter::strip_home_path( $path ) : $path;
+        $parts = array_values( array_filter( explode( '/', trim( $rel, '/' ) ), 'strlen' ) );
+        if ( empty( $parts ) ) {
+            return 0;
+        }
+
+        // Language from the first segment: Transleti's own slugs, or
+        // TranslatePress's when running behind it.
+        $settings = get_option( 'transleti_settings', [] );
+        $lang     = array_search( $parts[0], (array) ( $settings['url_slugs'] ?? [] ), true );
+        if ( false === $lang ) {
+            $trp  = get_option( 'trp_settings', [] );
+            $lang = array_search( $parts[0], (array) ( $trp['url-slugs'] ?? [] ), true );
+        }
+        if ( false === $lang ) {
+            return 0;
+        }
+        array_shift( $parts );
+        if ( empty( $parts ) ) {
+            return (int) get_option( 'page_on_front' );
+        }
+
+        $post_id = (int) url_to_postid( home_url( '/' . implode( '/', $parts ) . '/' ) );
+        if ( $post_id ) {
+            return $post_id;
+        }
+
+        global $wpdb;
+        $last = sanitize_title( rawurldecode( (string) end( $parts ) ) );
+
+        // Standalone: translated slug kept in post meta.
+        $languages = Transleti_Core::get_instance()->get_component( 'languages' );
+        $key       = $languages ? $languages->get_storage_key( (string) $lang ) : strtolower( (string) $lang );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one lookup, only when a support report is sent.
+        $post_id = (int) $wpdb->get_var( $wpdb->prepare(
+            "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %s LIMIT 1",
+            '_transleti_slug_' . $key,
+            $last
+        ) );
+        if ( $post_id ) {
+            return $post_id;
+        }
+
+        // TranslatePress: translated slug table.
+        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'trp_slug_translations' ) ) ) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one lookup, only when a support report is sent.
+            $original = $wpdb->get_var( $wpdb->prepare(
+                "SELECT o.original FROM {$wpdb->prefix}trp_slug_translations t JOIN {$wpdb->prefix}trp_slug_originals o ON o.id = t.original_id WHERE t.translated = %s AND t.language = %s LIMIT 1",
+                $last,
+                (string) $lang
+            ) );
+            if ( $original ) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one lookup per report.
+                $post_id = (int) $wpdb->get_var( $wpdb->prepare(
+                    "SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND post_status IN ('publish','private') ORDER BY ID ASC LIMIT 1",
+                    $original
+                ) );
+            }
+        }
+
+        return $post_id;
+    }
+
     private static function inspect_post( string $input ): array {
-        $post_id = is_numeric( $input ) ? (int) $input : (int) url_to_postid( $input );
+        $post_id = is_numeric( $input ) ? (int) $input : self::resolve_post_from_url( $input );
 
         if ( ! $post_id || ! get_post( $post_id ) ) {
             return [ 'error' => 'post_not_found', 'input' => $input ];

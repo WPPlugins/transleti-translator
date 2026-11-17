@@ -3005,6 +3005,9 @@ class Transleti_Batch_Translator {
         if ( ( $this->settings['translate_slugs'] ?? 'no' ) !== 'yes' ) {
             return;
         }
+        if ( Transleti_Core::keeps_original_slug( $post->post_type ) ) {
+            return;
+        }
 
         $core = Transleti_Core::get_instance();
         $seo  = $core->get_component( 'seo_pack' );

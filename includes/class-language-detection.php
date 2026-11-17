@@ -15,6 +15,33 @@ class Transleti_Language_Detection {
     /** Remembers the language the visitor was actually browsing, not just that we redirected once. */
     private const PREF_COOKIE = 'transleti_lang';
 
+    /** Query flag the switcher adds to its link to the default language. */
+    public const CHOICE_ARG = 'transleti_choice';
+
+    /**
+     * Switcher link for a language.
+     *
+     * The default language has no prefix, so its link is the plain address —
+     * the same one a currency switcher or a "home" link lands on, where the
+     * remembered language is honoured. Without a mark, choosing the default
+     * language from the switcher looked exactly like that and sent the visitor
+     * straight back to the language they were leaving. The flag only appears
+     * when visitor-language detection is on (otherwise nothing redirects) and
+     * is removed again by a redirect before the page is served.
+     */
+    public static function switcher_url( string $url, string $lang, array $settings ): string {
+        if ( ( $settings['auto_detect_language'] ?? 'no' ) !== 'yes' ) {
+            return $url;
+        }
+        if ( $lang !== ( $settings['default_language'] ?? '' ) ) {
+            return $url;
+        }
+        if ( ( $settings['add_subdirectory_to_default'] ?? 'no' ) === 'yes' ) {
+            return $url; // the default language has its own prefix: already explicit
+        }
+        return add_query_arg( self::CHOICE_ARG, '1', $url );
+    }
+
     public function __construct( array $settings ) {
         $this->settings = $settings;
     }
@@ -102,6 +129,23 @@ class Transleti_Language_Detection {
         // language for everyone. The call is self-guarding: it returns
         // immediately on anything that is not the bare root.
         $this->keep_root_uncached();
+
+        // The visitor chose the default language in the switcher: remember it
+        // and serve the clean address. Done before the bot check so the flag
+        // never stays in an address that could be indexed.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only flag; it only stores the visitor's own language choice.
+        if ( isset( $_GET[ self::CHOICE_ARG ] ) ) {
+            $default = (string) ( $this->settings['default_language'] ?? '' );
+            if ( '' !== $default && ! headers_sent() ) {
+                setcookie( self::PREF_COOKIE, $default, time() + 30 * DAY_IN_SECONDS, '/', '', is_ssl(), true );
+                $this->set_cookie();
+                nocache_headers();
+                $request_uri = isset( $_SERVER['REQUEST_URI'] ) ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '/';
+                $clean       = remove_query_arg( self::CHOICE_ARG, home_url( Transleti_Url_Converter::strip_home_path( (string) $request_uri ) ) );
+                wp_safe_redirect( $clean, 302 );
+                exit;
+            }
+        }
 
         // Skip search engine bots and crawlers. They don't carry cookies between
         // requests, so without this they'd hit the redirect on every crawl of /

@@ -136,6 +136,7 @@ class Transleti_Core {
             'shortcode_style'             => 'flags-full-names',
             'menu_style'                  => 'flags-full-names',
             'translate_slugs'             => 'yes',
+            'keep_original_slugs'         => [],
             'auto_detect_language'        => 'no',
             'seo_hreflang'               => 'yes',
             'do_not_translate'            => '',
@@ -637,6 +638,20 @@ class Transleti_Core {
      *
      * @param int $post_id Translated post.
      */
+    /**
+     * Content types whose address (slug) stays the same in every language.
+     *
+     * For content whose slug is a name — a hotel, a product reference, a
+     * person — a translated address is a different name in each language and
+     * search engines no longer match it with the original. Chosen in the
+     * settings; empty by default, so nothing changes unless asked.
+     */
+    public static function keeps_original_slug( string $post_type ): bool {
+        $settings = get_option( 'transleti_settings', [] );
+        $keep     = ( is_array( $settings ) && is_array( $settings['keep_original_slugs'] ?? null ) ) ? $settings['keep_original_slugs'] : [];
+        return '' !== $post_type && in_array( $post_type, $keep, true );
+    }
+
     public static function refresh_elementor_cache( int $post_id ): void {
         if ( $post_id <= 0 ) {
             return;
