@@ -3125,13 +3125,14 @@ class Transleti_WPML_Translator {
         $idx = 0;
         foreach ($words as $word) {
             if (empty($word)) continue;
-            if (strpos($text, $word) !== false) {
+            // Whole tokens only: see Transleti_Machine_Translator::dnt_pattern().
+            if (Transleti_Machine_Translator::has_dnt_word($text, $word)) {
                 // Numeric token: letter tokens are rewritten by the low-resource
                 // models (vi/th/ur turn "DNTPH0" into "DNPH0", "FEPH0"...) and the
                 // word can then never be restored. See dnt_placeholder().
                 $placeholder = Transleti_Machine_Translator::dnt_placeholder($idx, $text, $map);
                 $map[$placeholder] = $word;
-                $text = str_replace($word, $placeholder, $text);
+                $text = Transleti_Machine_Translator::replace_dnt_word($text, $word, $placeholder);
                 $idx++;
             }
         }

@@ -2596,7 +2596,7 @@ class Transleti_Batch_Translator {
             $texto = trim( preg_replace( '/\s+/u', ' ', (string) $texto ) );
             $largo = mb_strlen( $texto );
 
-            if ( $largo < 3 || $largo > 120 ) {
+            if ( $largo < 3 || $largo > 120 || ! self::worth_protecting( $texto ) ) {
                 continue;
             }
 
@@ -2629,7 +2629,33 @@ class Transleti_Batch_Translator {
     public static function protected_texts(): array {
         $guardados = get_option( self::PROTECTED_TEXTS, [] );
 
-        return is_array( $guardados ) ? array_values( array_filter( $guardados ) ) : [];
+        if ( ! is_array( $guardados ) ) {
+            return [];
+        }
+
+        // Filtered on READ too, so the lists that sites already saved (on one of
+        // them, 263 of the 300 entries were counter figures) heal on their own.
+        return array_values( array_filter( $guardados, [ self::class, 'worth_protecting' ] ) );
+    }
+
+    /**
+     * ¿Merece la pena proteger este texto marcado?
+     *
+     * Un numero suelto de un contador («360», «1,026», «+5,000,000») no: los
+     * numeros no se traducen, y como palabra protegida hacia daño, porque se
+     * encontraba DENTRO de otros numeros (ES33998360J) y los rompia. Ademas
+     * llenaban el tope de 300 y dejaban fuera lo que si importa: los codigos
+     * de licencia, que llevan letras o son largos.
+     */
+    public static function worth_protecting( $texto ): bool {
+        $texto = (string) $texto;
+        if ( '' === trim( $texto ) ) {
+            return false;
+        }
+        if ( preg_match( '/\p{L}/u', $texto ) ) {
+            return true;
+        }
+        return preg_match_all( '/\p{N}/u', $texto ) >= 8;
     }
 
     /**

@@ -102,7 +102,8 @@ class Transleti_Machine_Translator {
         // read the same everywhere: hold them back and echo them verbatim.
         $currency_tokens = [];
         foreach ( $strings as $ct_key => $ct_string ) {
-            if ( self::is_currency_token( (string) $ct_string ) ) {
+            // Codes-only strings (licences, VAT IDs) are held back the same way.
+            if ( self::is_currency_token( (string) $ct_string ) || self::is_code_only( (string) $ct_string ) ) {
                 $currency_tokens[ (string) $ct_string ] = (string) $ct_string;
                 unset( $strings[ $ct_key ] );
             }
@@ -188,7 +189,8 @@ class Transleti_Machine_Translator {
                     // retry which translates segments around the brand instead
                     // of relying on placeholder survival.
                     $dnt_ok = $this->dnt_words_preserved( $protected[ $original_key ], $translated )
-                            && $this->glossary_intact( $translated );
+                            && $this->glossary_intact( $translated )
+                            && self::numbers_preserved( $original_string, $translated );
 
                     // Hallucination guard: LT (Argos) sometimes returns
                     // Latin-script output for non-Latin targets. When that
@@ -199,13 +201,15 @@ class Transleti_Machine_Translator {
                          || ! $this->translation_uses_target_script( $original_string, $translated, $target_iso )
                          || $this->translation_has_foreign_script( $translated, $target_iso ) ) {
                         $retry = $this->retry_with_brand_isolation( $original_string, $source_iso, $target_iso );
-                        if ( $retry === null || $this->translation_has_foreign_script( $retry, $target_iso ) ) {
+                        if ( $retry === null || $this->translation_has_foreign_script( $retry, $target_iso )
+                             || ! self::numbers_preserved( $original_string, $retry ) ) {
                             // Last resort: accept the original verbatim if it
                             // is objectively untranslatable (LT echoed the
                             // input, or the string is brand-only after DNT
                             // stripping). Bad LT outputs (including foreign-script
                             // contamination) fail the signals and are dropped.
-                            if ( $this->should_accept_echo( $original_string, $translated, $protected[ $original_key ] ) ) {
+                            if ( $this->should_accept_echo( $original_string, $translated, $protected[ $original_key ] )
+                                 || self::is_data_like( $original_string ) ) {
                                 $rk = isset( $wrap_full[ $original_key ] ) ? $wrap_full[ $original_key ] : $original_string;
                                 $results[ $rk ] = $rk;
                             }
@@ -349,7 +353,7 @@ class Transleti_Machine_Translator {
         $currency_by_lang = [];
         foreach ( $strings_by_lang as $ct_lang => $ct_strings ) {
             foreach ( (array) $ct_strings as $ct_key => $ct_string ) {
-                if ( self::is_currency_token( (string) $ct_string ) ) {
+                if ( self::is_currency_token( (string) $ct_string ) || self::is_code_only( (string) $ct_string ) ) {
                     $currency_by_lang[ $ct_lang ][ (string) $ct_string ] = (string) $ct_string;
                     unset( $strings_by_lang[ $ct_lang ][ $ct_key ] );
                     // Held back, never sent: report it as answered so the caller
@@ -473,7 +477,8 @@ class Transleti_Machine_Translator {
                 }
                 $lang_iso = $languages ? $languages->get_iso_code( $req['lang'] ) : substr( $req['lang'], 0, 2 );
                 $dnt_ok   = $this->dnt_words_preserved( $req['protected'][ $idx ], $t )
-                          && $this->glossary_intact( $t );
+                          && $this->glossary_intact( $t )
+                          && self::numbers_preserved( $original, $t );
                 if ( ! $dnt_ok
                      || ! $this->translation_uses_target_script( $original, $t, $lang_iso )
                      || $this->translation_has_foreign_script( $t, $lang_iso ) ) {
@@ -482,8 +487,10 @@ class Transleti_Machine_Translator {
                     // SEO titles where a brand token short-circuits the model,
                     // and Thai which silently mangles DNT placeholders.
                     $retry = $this->retry_with_brand_isolation( $original, $source_iso, $lang_iso );
-                    if ( $retry === null || $this->translation_has_foreign_script( $retry, $lang_iso ) ) {
-                        if ( $this->should_accept_echo( $original, $t, $req['protected'][ $idx ] ) ) {
+                    if ( $retry === null || $this->translation_has_foreign_script( $retry, $lang_iso )
+                         || ! self::numbers_preserved( $original, $retry ) ) {
+                        if ( $this->should_accept_echo( $original, $t, $req['protected'][ $idx ] )
+                             || self::is_data_like( $original ) ) {
                             $results[ $req['lang'] ][ $original ] = $original;
                         }
                         continue;
@@ -608,11 +615,11 @@ class Transleti_Machine_Translator {
                 if ( $word === '' || mb_strlen( $word ) < 3 ) {
                     continue;
                 }
-                if ( strpos( $original, $word ) === false ) {
+                if ( ! self::has_dnt_word( $original, $word ) ) {
                     continue;
                 }
                 $split = preg_split(
-                    '/(' . preg_quote( $word, '/' ) . ')/u',
+                    '/(' . substr( self::dnt_pattern( $word ), 1, -2 ) . ')/u',
                     $original,
                     -1,
                     PREG_SPLIT_DELIM_CAPTURE
@@ -649,12 +656,12 @@ class Transleti_Machine_Translator {
         foreach ( $seg_values as $k => $seg ) {
             $map = [];
             foreach ( $dnt_words as $di => $word ) {
-                if ( $word === '' || strpos( $seg, $word ) === false ) {
+                if ( ! self::has_dnt_word( $seg, $word ) ) {
                     continue;
                 }
                 $ph         = self::dnt_placeholder( $di, $seg, $map );
                 $map[ $ph ] = $word;
-                $seg        = str_replace( $word, $ph, $seg );
+                $seg        = self::replace_dnt_word( $seg, $word, $ph );
             }
             $seg_values[ $k ]  = $seg;
             $seg_dnt_map[ $k ] = $map;
@@ -757,12 +764,12 @@ class Transleti_Machine_Translator {
         $dnt_words = $this->get_dnt_words();
         if ( ! empty( $dnt_words ) ) {
             foreach ( $dnt_words as $i => $word ) {
-                if ( strpos( $protected['text'], $word ) === false ) {
+                if ( ! self::has_dnt_word( $protected['text'], $word ) ) {
                     continue;
                 }
                 $placeholder = self::dnt_placeholder( $i, $protected['text'], $protected['dnt'] );
                 $protected['dnt'][ $placeholder ] = $word;
-                $protected['text'] = str_replace( $word, $placeholder, $protected['text'] );
+                $protected['text'] = self::replace_dnt_word( $protected['text'], $word, $placeholder );
             }
         }
 
@@ -934,6 +941,128 @@ class Transleti_Machine_Translator {
             }
         }
         return '9' . $seed . '9';
+    }
+
+    /**
+     * Pattern that finds a do-not-translate word only as a WHOLE token.
+     *
+     * WHY. The list is matched with str_replace(), i.e. as a substring. On a
+     * live site the list had picked up the bare numbers of a counter ("360",
+     * "399", "470"…), so "ES33998360J" was sent to the engine as
+     * "ES39192928291879J": three placeholders glued into one long digit run.
+     * The engine reformats long digit runs, the placeholders no longer matched
+     * on the way back, and the VAT number, licence numbers and postal codes
+     * came back wrong in every language (5,216 dictionary rows on that site).
+     * A brand is never part of a bigger word or number, so requiring a token
+     * edge costs nothing and closes the hole.
+     *
+     * The edge is only required where the word itself starts/ends with a
+     * letter of a spaced script or a digit: Chinese and Japanese are written
+     * without spaces, so "日本語" must still match inside a sentence.
+     */
+    public static function dnt_pattern( string $word ): string {
+        $edge  = '/[\p{Latin}\p{Cyrillic}\p{Greek}\p{Arabic}\p{Hebrew}\p{N}]/u';
+        $first = mb_substr( $word, 0, 1, 'UTF-8' );
+        $last  = mb_substr( $word, -1, 1, 'UTF-8' );
+        $left  = preg_match( $edge, $first ) ? '(?<![\p{L}\p{N}])' : '';
+        $right = preg_match( $edge, $last ) ? '(?![\p{L}\p{N}])' : '';
+        return '/' . $left . preg_quote( $word, '/' ) . $right . '/u';
+    }
+
+    /** Does $word occur in $text as a whole token? See dnt_pattern(). */
+    public static function has_dnt_word( string $text, string $word ): bool {
+        if ( $word === '' || strpos( $text, $word ) === false ) {
+            return false;
+        }
+        return 1 === preg_match( self::dnt_pattern( $word ), $text );
+    }
+
+    /** Replace the whole-token occurrences of $word with $placeholder. */
+    public static function replace_dnt_word( string $text, string $word, string $placeholder ): string {
+        $out = preg_replace_callback(
+            self::dnt_pattern( $word ),
+            static function () use ( $placeholder ) {
+                return $placeholder;
+            },
+            $text
+        );
+        return is_string( $out ) ? $out : $text;
+    }
+
+    /**
+     * Codes and figures a translation must carry over byte for byte: tokens of
+     * digits, capitals and / . - with at least three digits (VAT and licence
+     * numbers, postal codes, phone numbers, years).
+     *
+     * @return string[]
+     */
+    public static function number_tokens( string $text ): array {
+        if ( ! preg_match_all( '/(?<![\p{L}\p{N}])[\p{Lu}\p{N}](?:[\p{Lu}\p{N}\/.\-]*[\p{Lu}\p{N}])?(?![\p{L}\p{N}])/u', $text, $m ) ) {
+            return [];
+        }
+        $out = [];
+        foreach ( $m[0] as $token ) {
+            if ( preg_match_all( '/\p{N}/u', $token ) >= 3 ) {
+                $out[ $token ] = true;
+            }
+        }
+        // array_keys() would turn "27780" into the integer 27780.
+        return array_map( "strval", array_keys( $out ) );
+    }
+
+    /**
+     * Did the translation keep every code of the original intact?
+     *
+     * Last line of defence: a wrong licence or VAT number is worse than an
+     * untranslated sentence, so a translation that changed one is rejected.
+     */
+    public static function numbers_preserved( string $original, string $translated ): bool {
+        foreach ( self::number_tokens( $original ) as $token ) {
+            if ( strpos( $translated, $token ) === false ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Is the string nothing but codes (a licence, a VAT number)?
+     *
+     * Such a string has nothing to translate, and sending it costs more than
+     * it gives: the Chinese model returned "058091-AFF-02535 (英语) ·
+     * IT058091B46ED7XZ7Y号机车" for a pair of licence codes. Allowed besides the
+     * codes: separators and ALL-CAPS place words ("· MALAGA").
+     */
+    public static function is_code_only( string $text ): bool {
+        $tokens = self::number_tokens( $text );
+        if ( empty( $tokens ) ) {
+            return false;
+        }
+        $residue = str_replace( $tokens, ' ', $text );
+        $residue = preg_replace( '/[\p{P}\p{S}\s]+/u', ' ', $residue );
+        foreach ( preg_split( '/\s+/u', trim( (string) $residue ), -1, PREG_SPLIT_NO_EMPTY ) as $word ) {
+            if ( mb_strtoupper( $word, 'UTF-8' ) !== $word ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Is the string a data line (an address) rather than prose?
+     *
+     * Used when every attempt changed one of its codes: storing the original
+     * verbatim (right postal code, country left in the source language) beats
+     * both a wrong postal code and a string retried forever.
+     */
+    public static function is_data_like( string $text ): bool {
+        if ( empty( self::number_tokens( $text ) ) ) {
+            return false;
+        }
+        if ( self::is_code_only( $text ) ) {
+            return true;
+        }
+        return substr_count( $text, ',' ) >= 2 && ! preg_match( '/[.!?](\s|$)/u', $text );
     }
 
     private function restore_dnt_words( string $text, array $dnt_map ): string {
