@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.57
+Stable tag: 1.9.58
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -169,6 +169,8 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.58 =
+* Fix: **download links of some themes stopped working in other languages.** On the homepage of a language (/pt-br/), the site address was given without the language so that WordPress would not redirect in a loop. That also happened when the homepage carried a query, such as /pt-br/?download_link=… Themes that encrypt their download links with the site address (Appyn, for one) created the link on a page with /pt-br/ and could not read it back there, so the visitor was sent to a page that does not exist. The address is now the same on every page of a language; only the bare homepage keeps the old behaviour.
 = 1.9.57 =
 * Fix: **numbers and codes could come back changed in translations: VAT and licence numbers, postal codes.** Text marked "do not translate" was looked for anywhere, even in the middle of a longer number. A page counter showing "360" was enough for "ES33998360J" to be cut up before translation and come back as "ES3399282360J". Do-not-translate words are now only matched as whole words, and the bare figures of counters no longer enter that list, which also leaves room in it for the codes that do matter.
 * Fix: **a translation that changes a code is now rejected.** As a last line of defence, every code in the original (anything with three or more digits, such as a postal code, a phone number or a licence) has to appear unchanged in the translation. If it does not, an address is kept in the original language rather than shown with a wrong postal code.
@@ -189,6 +191,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Fix: **sites with WordPress installed in a subfolder could not show their translations.** With WordPress at an address such as `example.com/blog/`, the plugin looked for the language right after the domain and found the folder name instead, so `example.com/blog/en/` was never recognised as English and visitors got the original language. The visual editor also opened its preview without the folder (`example.com/en/`). Language addresses, the language switcher, translated page addresses, the editor and the "translation in progress" page now keep the folder. Sites installed at the root of their domain are not affected.
 * New: **contact email in diagnostic reports.** The Support tab has an optional contact email field, pre-filled with your administrator email, so support can reply to the report. Clear it to send the report without one. The readme now also explains what a diagnostic report contains.
 == Upgrade Notice ==
+
+= 1.9.58 =
+Recommended if your theme makes download or redirect links that broke in other languages (for example, Appyn).
 
 = 1.9.57 =
 Recommended for everyone: VAT numbers, licence numbers and postal codes are no longer changed when translating. Strings already translated are not modified; review those that contain codes.

@@ -20,6 +20,7 @@ class Transleti_Url_Converter {
     private ?string $abs_home = null;
     private ?string $original_path = null;
     private bool $skip_home_prefix = false; // Skip prefix for home URL (prevents redirect loop)
+    private bool $lang_home_request = false; // Request was /{lang}/, with or without a query string
     private bool $in_parse_request = false; // True during WP::parse_request — prevents home_path/slug clash
 
     /** @var string|null Store the original REQUEST_URI before any stripping */
@@ -164,7 +165,7 @@ class Transleti_Url_Converter {
      * We intercept by returning false to prevent the redirect entirely.
      */
     public function prevent_canonical_redirect_for_homepage( string $redirect_url ): string {
-        if ( ! $this->skip_home_prefix || empty( $this->raw_request_uri ) ) {
+        if ( ! $this->lang_home_request || empty( $this->raw_request_uri ) ) {
             return $redirect_url;
         }
 
@@ -268,13 +269,25 @@ class Transleti_Url_Converter {
             // If stripping leaves just '/' (i.e., original URL was /{lang}/ for homepage),
             // set flag to skip adding prefix to home_url() to prevent redirect loop
             $stripped_rel = preg_replace( '#^/' . preg_quote( $slug, '#' ) . '(/|$)#', '/', $rel_path );
+            $query = wp_parse_url( $request_uri, PHP_URL_QUERY );
             if ( $stripped_rel === '/' ) {
-                $this->skip_home_prefix = true;
+                $this->lang_home_request = true;
+                // Only the bare /{lang}/ gets the unprefixed home URL. With a
+                // query string (/{lang}/?download_link=…, /{lang}/?s=…) the
+                // homepage is acting as a handler, and home_url() must be the
+                // same as on every other page of that language: themes that
+                // encrypt or sign links with home_url() (Appyn's download
+                // links) made the link on /pt-br/app/download/ with
+                // ".../pt-br" and could not read it back here. The canonical
+                // redirect is still stopped by
+                // prevent_canonical_redirect_for_homepage().
+                if ( empty( $query ) ) {
+                    $this->skip_home_prefix = true;
+                }
             }
             $stripped = $base . $stripped_rel;
 
             // Remove the language prefix from REQUEST_URI
-            $query = wp_parse_url( $request_uri, PHP_URL_QUERY );
             $_SERVER['REQUEST_URI'] = $stripped . ( $query ? '?' . $query : '' );
 
             if ( isset( $_SERVER['REDIRECT_URL'] ) ) {
