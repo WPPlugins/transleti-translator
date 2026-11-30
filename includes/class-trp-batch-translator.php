@@ -854,6 +854,53 @@ class Transleti_TRP_Batch_Translator {
         return $rest;
     }
 
+    /**
+     * A slug made only of numbers ("2", "17", "3-2").
+     *
+     * The engine sometimes answers a slug with a bare number: "vals-2" came back
+     * as "2" in Polish. TranslatePress then reads that number as a slug in every
+     * address of the language, so page 2 of a listing (/listy/strona/2/) was
+     * taken for the term "vals-2" and answered 404. A slug is never allowed to
+     * become only a number unless it already was one.
+     *
+     * @param string $slug Slug, raw or URL-encoded.
+     * @return bool
+     */
+    public static function is_numeric_slug($slug) {
+        return (bool) preg_match('/^[0-9]+(?:-[0-9]+)*$/', rawurldecode((string) $slug));
+    }
+
+    /**
+     * Put back the original slug wherever a translation is only a number.
+     *
+     * Covers the slugs translated before 1.9.59 and the ones TranslatePress
+     * translates by itself while pages are visited, which do not go through
+     * this class. Runs at most every few hours.
+     *
+     * @param string|null $translations_table Defaults to {prefix}trp_slug_translations.
+     * @param string|null $originals_table    Defaults to {prefix}trp_slug_originals.
+     * @return int Rows repaired.
+     */
+    public static function repair_numeric_slugs($translations_table = null, $originals_table = null) {
+        global $wpdb;
+        $t = $translations_table ? $translations_table : $wpdb->prefix . 'trp_slug_translations';
+        $o = $originals_table ? $originals_table : $wpdb->prefix . 'trp_slug_originals';
+        $regexp = '^[0-9]+(-[0-9]+)*$';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names built from the prefix above; values prepared.
+        $rows = $wpdb->query($wpdb->prepare(
+            "UPDATE `{$t}` t JOIN `{$o}` s ON s.id = t.original_id
+             SET t.translated = s.original, t.status = 2
+             WHERE t.translated REGEXP %s AND s.original NOT REGEXP %s",
+            $regexp,
+            $regexp
+        ));
+        $rows = (int) $rows;
+        if ($rows > 0) {
+            transleti_log('[Transleti-TRP] Repaired ' . $rows . ' slug translation(s) that were only a number.');
+        }
+        return $rows;
+    }
+
     private function ensure_slug_originals($wpdb) {
         $slug_table = $wpdb->prefix . 'trp_slug_originals';
         if (!$wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $slug_table))) {
@@ -918,6 +965,12 @@ class Transleti_TRP_Batch_Translator {
     private function translate_slugs($wpdb, $machine_translator, $default, $langs, $to_process, &$run_stats, $start_time = 0) {
         // Ensure slug originals are populated before attempting translation
         $this->ensure_slug_originals($wpdb);
+
+        // Slugs that became a bare number break pagination (1.9.59).
+        if (false === get_transient('transleti_numeric_slugs_checked')) {
+            self::repair_numeric_slugs();
+            set_transient('transleti_numeric_slugs_checked', 1, 6 * HOUR_IN_SECONDS);
+        }
 
         $pending = array();
         $total_pending = 0;
@@ -1002,6 +1055,10 @@ class Transleti_TRP_Batch_Translator {
             foreach ($slugs as $i => $s) {
                 if (!isset($translations[$i]) || empty($translations[$i])) continue;
                 $translated_slug = sanitize_title($translations[$i]);
+                // Never a bare number: it would be read as a page number (1.9.59).
+                if (self::is_numeric_slug($translated_slug) && !self::is_numeric_slug($s['original'])) {
+                    $translated_slug = $s['original'];
+                }
                 $wpdb->insert($wpdb->prefix . 'trp_slug_translations', array(
                     'original_id' => $s['original_id'],
                     'translated'  => $translated_slug,
