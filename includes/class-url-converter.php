@@ -440,7 +440,7 @@ class Transleti_Url_Converter {
         }
 
         $abs_home = $this->get_abs_home();
-        $url_path = trim( str_replace( $abs_home, '', $url ), '/' );
+        $url_path = trim( $this->path_after_home( $url ), '/' );
         $path_segments = explode( '/', $url_path );
 
         if ( empty( $path_segments[0] ) ) {
@@ -473,7 +473,7 @@ class Transleti_Url_Converter {
         $url_without_lang = $this->remove_lang_from_url( $url );
 
         // Get the path after home
-        $path = trim( str_replace( $abs_home, '', $url_without_lang ), '/' );
+        $path = trim( $this->path_after_home( $url_without_lang ), '/' );
 
         // Translate path segments to the target language's slugs. By the time
         // the switcher runs on /es/caracteristicas/, $_SERVER['REQUEST_URI']
@@ -576,7 +576,7 @@ class Transleti_Url_Converter {
      */
     public function remove_lang_from_url( string $url ): string {
         $abs_home = $this->get_abs_home();
-        $path     = trim( str_replace( $abs_home, '', $url ), '/' );
+        $path     = trim( $this->path_after_home( $url ), '/' );
 
         if ( empty( $path ) ) {
             return $url;
@@ -620,6 +620,39 @@ class Transleti_Url_Converter {
         }
 
         return $url;
+    }
+
+    /**
+     * Part of $url that comes after the home URL.
+     *
+     * The home option and the requested URL can disagree on the scheme: a site
+     * whose Settings > General address is still http:// but is served over
+     * https:// (an SSL plugin redirects, WordPress is never told). A plain
+     * str_replace() of the home URL then removes nothing and the whole URL is
+     * taken as the path, so the switcher printed
+     * https://example.com/https:/example.com/. The prefix is therefore matched
+     * ignoring http/https and host letter case, and only on a path boundary.
+     *
+     * @param string $url Absolute URL on this site.
+     * @return string The rest of the URL (path, query), or the URL unchanged
+     *                with the old str_replace() behaviour if it is not ours.
+     */
+    public function path_after_home( string $url ): string {
+        $abs_home = $this->get_abs_home();
+        $sin      = static function ( string $u ): string {
+            return (string) preg_replace( '#^https?:#i', '', $u );
+        };
+        $home = $sin( $abs_home );
+        $rest = $sin( $url );
+
+        if ( '' !== $home && 0 === stripos( $rest, $home ) ) {
+            $after = (string) substr( $rest, strlen( $home ) );
+            if ( '' === $after || in_array( $after[0], array( '/', '?', '#' ), true ) ) {
+                return $after;
+            }
+        }
+
+        return str_replace( $abs_home, '', $url );
     }
 
     /**

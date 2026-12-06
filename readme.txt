@@ -4,7 +4,7 @@ Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.9.59
+Stable tag: 1.9.60
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -169,6 +169,8 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.60 =
+* Fix: **the language switcher could point to an address with the site written twice, such as `https://example.com/https:/example.com/`.** This happened on sites whose address in Settings → General still starts with `http://` while the site is served over `https://`, usually through an SSL plugin. The plugin removed the site address from the page address before adding the language, and with the two differing only in http/https nothing was removed. The two are now matched ignoring http/https, so the switcher, translated links and language detection work on these sites. Updating the address in Settings → General to `https://` is still recommended.
 = 1.9.59 =
 * Fix: **some pages of a listing gave "not found" in one language.** The engine sometimes translated an address as a bare number: the region "vals-2" became "2" in Polish. In that language every number in an address was then taken for that region, so page 2 of the listings answered 404, and the same happened with other pages. An address is no longer translated to only a number, and the ones already translated that way get their original address back automatically, with no action needed.
 = 1.9.58 =
@@ -177,22 +179,12 @@ No personal data of site visitors is sent to the service. Only the text content 
 * Fix: **numbers and codes could come back changed in translations: VAT and licence numbers, postal codes.** Text marked "do not translate" was looked for anywhere, even in the middle of a longer number. A page counter showing "360" was enough for "ES33998360J" to be cut up before translation and come back as "ES3399282360J". Do-not-translate words are now only matched as whole words, and the bare figures of counters no longer enter that list, which also leaves room in it for the codes that do matter.
 * Fix: **a translation that changes a code is now rejected.** As a last line of defence, every code in the original (anything with three or more digits, such as a postal code, a phone number or a licence) has to appear unchanged in the translation. If it does not, an address is kept in the original language rather than shown with a wrong postal code.
 * Fix: **text that is only codes is no longer sent to the engine.** A licence number on its own has nothing to translate, and some models added words to it. It is now kept as it is.
-= 1.9.56 =
-* Fix: **in manual mode, pages in other languages were never shown.** Until a page was marked as translated, visitors got the "translation in progress" page, and only automatic translation set that mark. Without an API key it was never set, however much you had translated by hand. In manual mode you decide when a language goes live, so pages are now shown with your translations and the original text for anything not translated yet. Sites with an API key, including an expired one, keep the protection.
-* Fix: **the language switcher could not take you back to the main language.** On a translated page every internal link gets that language's prefix, and the link to the main language has none, so it was given one and pointed back to the page you were reading. Switcher links are now left as they are, in the menu, the floating switcher and the shortcode.
-* Fix: **the main language was missing from the floating switcher and the shortcode**, so on a translated page they only offered the other languages.
-* Fix: **with "Auto-detect visitor language" on, choosing the main language sent you back.** The plugin remembers the language you were reading and honours it on the plain address of the site, which is also where the main language lives. Choosing it from the switcher now counts as a choice and is remembered.
-* Fix: **the menu switcher was not shown as a dropdown in some themes.** The current-language entry did not carry the class themes use for items with a submenu, so in Neve and similar themes the other languages appeared as plain items. Each language now also has its own position.
-* Fix: **forms on translated pages could fail to submit.** Forms that post to admin-post.php, wp-login.php or wp-comments-post.php were given the language prefix, an address where those files do not exist. They now keep their address; the language is still passed along.
-* Fix: **with a hidden login page, /wp-login.php went to an address full of dashes.** Plugins such as WPS Hide Login answer a direct visit to wp-login.php by rewriting it to a made-up address that returns "not found". With the language prefix also on the main language, that address was redirected as /en/-/-/-/… instead of showing the plugin's own page. Only regular pages are now redirected to their language.
-* New: **keep the original address for chosen content types.** In Machine Translation → Translation Rules, tick the content types whose address (slug) should stay the same in every language, with only the language prefix added — useful when the slug is a name, such as a hotel, a brand or a product reference. Works standalone and behind TranslatePress, WPML and Polylang. Addresses already translated are not changed.
-* Fix: **the crawl bar on the dashboard never reached 100 %.** It counted every public post, including WooCommerce products attached to another item, which the crawler skips because they only redirect to it. It now counts the same list of pages the crawler visits.
-* Fix: **diagnostic reports could not find a page from its translated address.** Pasting the address of a translated page (for example `/en/about-me/`) reported "post not found". The language prefix and translated addresses are now understood.
-* Improvement: **manual mode is shown as such.** Without an API key the Translation Process tab said "Running", which looked like a stuck translation. It now says "Manual mode" and explains what that means. Diagnostic reports also state it.
-= 1.9.55 =
-* Fix: **sites with WordPress installed in a subfolder could not show their translations.** With WordPress at an address such as `example.com/blog/`, the plugin looked for the language right after the domain and found the folder name instead, so `example.com/blog/en/` was never recognised as English and visitors got the original language. The visual editor also opened its preview without the folder (`example.com/en/`). Language addresses, the language switcher, translated page addresses, the editor and the "translation in progress" page now keep the folder. Sites installed at the root of their domain are not affected.
-* New: **contact email in diagnostic reports.** The Support tab has an optional contact email field, pre-filled with your administrator email, so support can reply to the report. Clear it to send the report without one. The readme now also explains what a diagnostic report contains.
+Older releases: see changelog.txt in the plugin folder.
+
 == Upgrade Notice ==
+
+= 1.9.60 =
+Recommended if your site address in Settings → General starts with http:// but the site runs on https://: fixes broken language switcher links.
 
 = 1.9.59 =
 Recommended if you translate addresses (slugs): repairs listing pages that gave "not found" in some languages.
