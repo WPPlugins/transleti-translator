@@ -54,6 +54,20 @@ class Transleti_Premium_Worker {
     /** Strings packed into a single premium request (amortizes the system prompt). */
     const CHUNK_SIZE = 25;
 
+    /**
+     * How long premium stays quiet after the gateway rejects the key (seconds).
+     *
+     * A key that is invalid, expired, not activated or bound to another domain
+     * will not start working on its own a minute later, yet the worker used to
+     * retry on every cron run: about 1,400 refused calls a day from one site.
+     * Changing the key in the settings lifts the pause at once (the pause is
+     * tied to the key that was refused), so a renewal is never held back.
+     */
+    const AUTH_PAUSE_SECONDS = 21600;
+
+    /** Gateway codes that mean "this key/domain is not allowed", not "try again". */
+    const AUTH_REJECTION_CODES = [ 'MISSING_KEY', 'INVALID_KEY', 'SUBSCRIPTION_EXPIRED', 'NOT_ACTIVATED', 'DOMAIN_MISMATCH' ];
+
     private array $settings;
     private string $table;
 
@@ -88,6 +102,41 @@ class Transleti_Premium_Worker {
             return false; // Kill-switch: stops capture, submit and result-writing.
         }
         return $this->client()->is_available();
+    }
+
+    /**
+     * Did the gateway refuse the current key within the last AUTH_PAUSE_SECONDS?
+     *
+     * The pause stores a fingerprint of the refused key, so entering a new or
+     * renewed key resumes premium on the next run without waiting it out.
+     */
+    public function auth_paused(): bool {
+        $paused = get_transient( 'transleti_premium_auth_paused' );
+        return is_string( $paused ) && $paused !== '' && hash_equals( $paused, $this->key_fingerprint() );
+    }
+
+    /** Short, non-reversible fingerprint of the configured key (never the key itself). */
+    private function key_fingerprint(): string {
+        $settings = get_option( 'transleti_settings', [] );
+        $key      = is_array( $settings ) ? trim( (string) ( $settings['api_key'] ?? '' ) ) : '';
+        return substr( hash( 'sha256', 'transleti-premium|' . $key ), 0, 32 );
+    }
+
+    /**
+     * Is a failed gateway answer a refusal of the key/domain (as opposed to a
+     * temporary problem such as a timeout, rate limit or the engine being busy)?
+     *
+     * @param array $res Result of Transleti_Premium_Client::submit()/status().
+     */
+    public static function is_auth_rejection( array $res ): bool {
+        if ( ! empty( $res['ok'] ) ) {
+            return false;
+        }
+        if ( in_array( (string) ( $res['code'] ?? '' ), self::AUTH_REJECTION_CODES, true ) ) {
+            return true;
+        }
+        $http = (int) ( $res['http'] ?? 0 );
+        return 401 === $http || 403 === $http;
     }
 
     /**
@@ -213,6 +262,23 @@ class Transleti_Premium_Worker {
             return true;
         }
         if ( preg_match( '/\d/u', $s ) ) {
+            // An amount of money anywhere in the text ("You save 27,84 €",
+            // "from $120"): prices change with every listing, so they are not the
+            // home's own copy and must not drive (or spend) premium.
+            if ( preg_match( '/[€$£¥₹]\s?\d|\d\s?(?:[€$£¥₹]|(?:EUR|USD|GBP|CHF)\b)/u', $s ) ) {
+                return true;
+            }
+            // A postal address ending in "…, 38650 Los Cristianos, Spain",
+            // "…, FL 33179, United States", "…, W8 4DE, United Kingdom",
+            // "8200-261 Albufeira, Portugal" or "851 07, Lindos, Greece": shown on
+            // listing cards, never home copy. The postal code has to open the text
+            // or follow a comma, and the text has to end in ", <country>".
+            $postcode = '(?:\p{Lu}{1,3}[\s-]?)?\d{4,6}(?:[\s-]\d{3,4})?'
+                . '|\d{3}\s\d{2}'
+                . '|\p{Lu}{1,2}\d[\p{Lu}\d]?\s\d\p{Lu}{2}';
+            if ( preg_match( '/(?:^|,)\s*(?:' . $postcode . ')(?:\s+\p{L}[^,]*)?,(?:[^,]*,)?\s*\p{L}[\p{L}\s.\'-]{1,40}$/u', $s ) ) {
+                return true;
+            }
             // Numeric dates: 2026-06-22, 22/06/2026, 22.06.26
             if ( preg_match( '#\b\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}\b#u', $s ) ) {
                 return true;
@@ -356,11 +422,23 @@ class Transleti_Premium_Worker {
 
         global $wpdb;
 
-        $cache_key = 'transleti_premium_titles_' . md5( implode( "\x1f", $strings ) );
+        // The page shows titles after WordPress has "prettified" them (" - " becomes
+        // " – ", quotes become curly), while the database keeps what the author
+        // typed, sometimes as an HTML entity (&#8211;). Look each string up under
+        // all those spellings, or a listing title with a dash is never recognised.
+        $variant_of = [];
+        foreach ( $strings as $s ) {
+            foreach ( self::title_spellings( (string) $s ) as $v ) {
+                $variant_of[ $v ][] = (string) $s;
+            }
+        }
+        $lookup = array_keys( $variant_of );
+
+        $cache_key = 'transleti_premium_titles_' . md5( implode( "\x1f", $lookup ) );
         $titles    = get_transient( $cache_key );
 
         if ( ! is_array( $titles ) ) {
-            $placeholders = implode( ',', array_fill( 0, count( $strings ), '%s' ) );
+            $placeholders = implode( ',', array_fill( 0, count( $lookup ), '%s' ) );
             // $placeholders is a generated list of %s tokens (one per string) and every
             // value is bound through $wpdb->prepare below — the interpolation carries no
             // data. Direct query + no cache: this runs inside a capture that is already
@@ -372,7 +450,7 @@ class Transleti_Premium_Worker {
                   WHERE post_status = 'publish'
                     AND post_type NOT IN ('page', 'attachment', 'revision', 'nav_menu_item')
                     AND post_title IN ({$placeholders})",
-                $strings
+                $lookup
             ) );
             // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $titles = is_array( $titles ) ? $titles : [];
@@ -383,10 +461,41 @@ class Transleti_Premium_Worker {
             return $strings;
         }
 
-        $drop = array_flip( $titles );
+        $drop = [];
+        foreach ( $titles as $t ) {
+            foreach ( $variant_of[ (string) $t ] ?? [ (string) $t ] as $original ) {
+                $drop[ $original ] = true;
+            }
+        }
         return array_values( array_filter( $strings, static function ( $s ) use ( $drop ) {
             return ! isset( $drop[ $s ] );
         } ) );
+    }
+
+    /**
+     * The spellings a displayed title may have in the database.
+     *
+     * @param string $s Text as shown on the page.
+     * @return string[] Unique spellings, the text itself first.
+     */
+    public static function title_spellings( string $s ): array {
+        $out   = [ $s ];
+        $plain = strtr( $s, [
+            '–' => '-', '—' => '-', '‘' => "'", '’' => "'", '“' => '"', '”' => '"',
+            '″' => '"', '′' => "'", '…' => '...', '×' => 'x', "\u{00A0}" => ' ',
+        ] );
+        $out[] = $plain;
+        $out[] = strtr( $s, [
+            '–' => '&#8211;', '—' => '&#8212;', '‘' => '&#8216;', '’' => '&#8217;',
+            '“' => '&#8220;', '”' => '&#8221;', '…' => '&#8230;', '×' => '&#215;',
+        ] );
+        // "&" is stored as &amp; by some editors.
+        foreach ( [ $s, $plain ] as $base ) {
+            if ( strpos( $base, '&' ) !== false ) {
+                $out[] = str_replace( '&', '&amp;', $base );
+            }
+        }
+        return array_values( array_unique( $out ) );
     }
 
     /**
@@ -555,6 +664,12 @@ class Transleti_Premium_Worker {
         if ( ! $this->is_active() ) {
             return;
         }
+        // The gateway refused this key recently: do not call it again until the
+        // pause runs out or the key changes. Home strings keep being queued
+        // locally, so nothing is lost once the subscription is valid again.
+        if ( $this->auth_paused() ) {
+            return;
+        }
         // Connector mode has no output buffer to capture the home from, so fetch
         // it here (hourly at most). Standalone captures it while rendering.
         if ( $this->is_connector() ) {
@@ -594,6 +709,10 @@ class Transleti_Premium_Worker {
 
         foreach ( $batch_ids as $batch_id ) {
             $st = $client->status( (string) $batch_id );
+            if ( empty( $st['ok'] ) && self::is_auth_rejection( $st ) ) {
+                set_transient( 'transleti_premium_auth_paused', $this->key_fingerprint(), self::AUTH_PAUSE_SECONDS );
+                return; // Every other batch would be refused the same way.
+            }
             if ( empty( $st['ok'] ) || ( $st['processing_status'] ?? '' ) !== 'ended' ) {
                 continue; // still processing, or transient error — try next run.
             }
@@ -855,10 +974,14 @@ class Transleti_Premium_Worker {
             if ( ( $res['code'] ?? '' ) === 'PREMIUM_BILLING' ) {
                 set_transient( 'transleti_premium_billing_blocked', time(), 2 * HOUR_IN_SECONDS );
             }
+            if ( self::is_auth_rejection( $res ) ) {
+                set_transient( 'transleti_premium_auth_paused', $this->key_fingerprint(), self::AUTH_PAUSE_SECONDS );
+            }
             return; // Leave rows pending; retry next run.
         }
         // Submission succeeded — credit is fine; lift any standing billing hold.
         delete_transient( 'transleti_premium_billing_blocked' );
+        delete_transient( 'transleti_premium_auth_paused' );
         $batch_id = (string) $res['batch_id'];
 
         foreach ( $chunks as $cid => $members ) {

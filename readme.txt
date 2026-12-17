@@ -2,9 +2,9 @@
 Contributors: transleti, grupobouso
 Tags: translation, multilingual, translatepress, polylang, wpml
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.9.60
+Stable tag: 1.9.61
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -169,6 +169,11 @@ No personal data of site visitors is sent to the service. Only the text content 
 10. Connector Mode — when WPML, Polylang or TranslatePress is active, Transleti works as its automatic translation engine, with a per-language progress panel and no duplicate switcher or URLs.
 
 == Changelog ==
+= 1.9.61 =
+* Fix: **premium translation of the homepage could be spent on text that is not the homepage's own.** When a homepage shows cards of posts, products or listings, their addresses, prices and titles were sent to premium. Titles were meant to be left out, but one written with a dash or a quote in the editor is shown with typographic ones, so it was not recognised. Those texts change every day, so the monthly premium allowance went on them and a real change to the homepage late in the month could miss out. Prices, postal addresses and the titles of other content in any spelling now stay with the regular engine, which already translates them.
+* Fix: **a site with an invalid or expired key asked for premium translation every minute.** The request was refused each time, about 1,400 times a day. After a refusal of the key or domain, premium now waits six hours before asking again. Entering a new or renewed key resumes it at once.
+* Fix: **a text could stay in the original language on every page and in every language, such as "Prices" in a menu and a page heading.** To avoid storing its own translations as new source text, the plugin refuses a new text that already appears as a translation in another language. A single wrong entry elsewhere (a word in another language translated back into the site's language) was enough to block a real source text for good. Texts the plugin has already registered as the site's source text are now always accepted. Menus also stop asking the translation engine on every visit for these labels, which could show them untranslated when the engine was slow.
+* Fix: **the list of source texts grew with duplicates.** Each save added the same texts again, so a busy site could hold the same text more than a hundred times. Each text is now stored once.
 = 1.9.60 =
 * Fix: **the language switcher could point to an address with the site written twice, such as `https://example.com/https:/example.com/`.** This happened on sites whose address in Settings → General still starts with `http://` while the site is served over `https://`, usually through an SSL plugin. The plugin removed the site address from the page address before adding the language, and with the two differing only in http/https nothing was removed. The two are now matched ignoring http/https, so the switcher, translated links and language detection work on these sites. Updating the address in Settings → General to `https://` is still recommended.
 = 1.9.59 =
@@ -182,6 +187,9 @@ No personal data of site visitors is sent to the service. Only the text content 
 Older releases: see changelog.txt in the plugin folder.
 
 == Upgrade Notice ==
+
+= 1.9.61 =
+Recommended: fixes texts that stayed untranslated everywhere, keeps the premium allowance for the homepage's own text and stops retrying with an invalid key.
 
 = 1.9.60 =
 Recommended if your site address in Settings → General starts with http:// but the site runs on https://: fixes broken language switcher links.

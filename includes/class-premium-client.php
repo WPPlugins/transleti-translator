@@ -82,6 +82,7 @@ class Transleti_Premium_Client {
                 'ok'    => false,
                 'error' => is_array( $data ) && isset( $data['error'] ) ? (string) $data['error'] : ( 'HTTP ' . $code ),
                 'code'  => is_array( $data ) && isset( $data['code'] ) ? (string) $data['code'] : '',
+                'http'  => $code,
             ];
         }
 
@@ -125,6 +126,8 @@ class Transleti_Premium_Client {
             return [
                 'ok'    => false,
                 'error' => is_array( $data ) && isset( $data['error'] ) ? (string) $data['error'] : ( 'HTTP ' . $code ),
+                'code'  => is_array( $data ) && isset( $data['code'] ) ? (string) $data['code'] : '',
+                'http'  => $code,
             ];
         }
 

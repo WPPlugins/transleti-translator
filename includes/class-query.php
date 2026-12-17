@@ -324,6 +324,23 @@ class Transleti_Query {
             return [];
         }
 
+        // A text the crawler already registered as a source string of this site
+        // is an original, whatever junk other tables hold. Without this, one bad
+        // row anywhere (a Finnish label "translated" into English in the Hungarian
+        // table: "Hinnat" -> "Prices") made the real English "Prices" look like
+        // our own output, so it was never saved in any language: the menu called
+        // the engine on every visit and the page heading stayed in English.
+        $registradas = $this->registered_source_strings( $candidatos );
+        if ( $registradas ) {
+            $candidatos = array_values( array_filter(
+                $candidatos,
+                static fn( $c ) => ! isset( $registradas[ (string) $c ] )
+            ) );
+            if ( empty( $candidatos ) ) {
+                return [];
+            }
+        }
+
         $origen_iso = strtolower( substr( (string) ( $this->settings['default_language'] ?? 'en_US' ), 0, 2 ) );
         $idiomas    = (array) ( $this->settings['translation_languages'] ?? [] );
         $rechazadas = [];
@@ -356,6 +373,39 @@ class Transleti_Query {
         }
 
         return $rechazadas;
+    }
+
+    /**
+     * Which of these texts are registered source strings of the site?
+     *
+     * @param string[] $textos
+     * @return array<string,true> Exact (case-sensitive) matches, keyed by text.
+     */
+    private function registered_source_strings( array $textos ): array {
+        if ( empty( $textos ) ) {
+            return [];
+        }
+        $tabla = $this->db->prefix . 'transleti_original_strings';
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        if ( $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $tabla ) ) !== $tabla ) {
+            return [];
+        }
+        // Plain IN uses the index; the exact comparison is done below, because
+        // the collation also matches other casings and accents.
+        $marcas = implode( ',', array_fill( 0, count( $textos ), '%s' ) );
+        $filas  = $this->db->get_col( $this->db->prepare(
+            "SELECT DISTINCT original FROM `{$tabla}` WHERE original IN ({$marcas})",
+            $textos
+        ) );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $exactas  = [];
+        $buscadas = array_flip( array_map( 'strval', $textos ) );
+        foreach ( (array) $filas as $f ) {
+            if ( isset( $buscadas[ (string) $f ] ) ) {
+                $exactas[ (string) $f ] = true;
+            }
+        }
+        return $exactas;
     }
 
     /**
@@ -500,7 +550,11 @@ class Transleti_Query {
             OBJECT_K
         );
 
-        $existing_originals = is_array( $existing ) ? array_keys( $existing ) : [];
+        // OBJECT_K keys the rows by id, so the originals are in the rows, not in
+        // the keys. Reading the keys compared ids with texts: nothing ever
+        // matched, and every call inserted the whole set again (transleti.com
+        // held "Prices" 120 times).
+        $existing_originals = is_array( $existing ) ? array_map( 'strval', wp_list_pluck( $existing, 'original' ) ) : [];
         $to_insert = array_diff( $new_strings, $existing_originals );
 
         // Insert missing
